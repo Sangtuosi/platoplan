@@ -9,7 +9,7 @@ import {
   Save, Leaf, Scale, Check, BookOpen, 
   Repeat, ShoppingCart, CalendarDays, ListChecks, ChevronRight, 
   Utensils, PartyPopper, Star, Share2, Trash, Search, 
-  ChevronLeft, ThermometerSnowflake, Settings2, X, Loader2, User, AlertCircle, Bell, Camera, Heart, XOctagon, Bookmark
+  ChevronLeft, ThermometerSnowflake, Settings2, X, Loader2, User, AlertCircle, Bell, Camera, Heart, XOctagon, Crown, Video, Smartphone, FileText
 } from 'lucide-react';
 
 // --- 1. CONFIGURACIÓN DE SERVIDORES Y PRODUCCIÓN ---
@@ -80,26 +80,27 @@ const CustomStyles = () => (
   `}} />
 );
 
-// --- ALGORITMO VISUAL PARA EL RECETARIO (NIVEL DIOS) ---
+// --- ALGORITMO VISUAL PARA EL RECETARIO ---
 const getEmojiForRecipe = (title: string) => {
   const t = (title || "").toLowerCase();
   if (t.includes('pollo') || t.includes('pavo')) return '🍗';
-  if (t.includes('ensalada') || t.includes('verdura') || t.includes('verde') || t.includes('calabacín') || t.includes('brócoli')) return '🥗';
-  if (t.includes('pasta') || t.includes('macarrones') || t.includes('espagueti')) return '🍝';
+  if (t.includes('ensalada') || t.includes('verdura') || t.includes('verde') || t.includes('calabacín') || t.includes('brócoli') || t.includes('espárrago')) return '🥗';
+  if (t.includes('pasta') || t.includes('macarrones') || t.includes('espagueti') || t.includes('ñoquis')) return '🍝';
   if (t.includes('arroz') || t.includes('paella') || t.includes('risotto')) return '🥘';
-  if (t.includes('pescado') || t.includes('salmón') || t.includes('atún') || t.includes('merluza') || t.includes('dorada') || t.includes('lubina')) return '🐟';
+  if (t.includes('pescado') || t.includes('salmón') || t.includes('atún') || t.includes('merluza') || t.includes('dorada') || t.includes('lubina') || t.includes('bacalao')) return '🐟';
   if (t.includes('huevo') || t.includes('tortilla') || t.includes('revuelto')) return '🍳';
   if (t.includes('sopa') || t.includes('crema') || t.includes('puré') || t.includes('caldo')) return '🥣';
   if (t.includes('carne') || t.includes('ternera') || t.includes('cerdo') || t.includes('hamburguesa') || t.includes('lomo')) return '🥩';
   if (t.includes('pizza') || t.includes('masa')) return '🍕';
   if (t.includes('taco') || t.includes('fajita') || t.includes('burrito')) return '🌮';
-  if (t.includes('patata') || t.includes('frita')) return '🍟';
-  if (t.includes('postre') || t.includes('dulce') || t.includes('tarta') || t.includes('bizcocho')) return '🍰';
-  if (t.includes('lentejas') || t.includes('garbanzos') || t.includes('alubias') || t.includes('frijoles')) return '🍲';
+  if (t.includes('patata') || t.includes('frita') || t.includes('bravas')) return '🍟';
+  if (t.includes('postre') || t.includes('dulce') || t.includes('tarta') || t.includes('bizcocho') || t.includes('batido')) return '🍰';
+  if (t.includes('lentejas') || t.includes('garbanzos') || t.includes('alubias') || t.includes('frijoles') || t.includes('empedrado')) return '🍲';
+  if (t.includes('alioli') || t.includes('ajo') || t.includes('salsa')) return '🧄';
   return '🍽️'; 
 };
 
-// 🚀 ESCUDO ANTI-CRASHES: Este traductor asegura que la IA nunca rompa la app.
+// 🚀 ESCUDO ANTI-CRASHES
 const getSafeString = (val: any): string => {
   try {
     if (!val) return "";
@@ -129,7 +130,7 @@ interface Ingredient { id: string; name: string; quantity: string; expiryStatus:
 interface Recipe { id?: string; title: string; description: string; health_benefit?: string; time: string; calories: number; ingredients: any[]; steps: any[]; priceEstimate: number; wasteValue: number; date?: string; }
 interface BatchMasterclass { intro: string; storage_tips: string[]; step_by_step: { phase: string; tasks: string[] }[]; }
 interface MealPlan { type: 'daily' | 'batch'; lunch?: Recipe; lunch_alt?: Recipe; dinner?: Recipe; dinner_alt?: Recipe; days?: { day: number; lunch: Recipe; dinner: Recipe }[]; batch_masterclass?: BatchMasterclass; shopping_list?: string[]; }
-interface UserProfile { name: string; style: string; allergies: string[]; people: number; ages: string; robot: string; }
+interface UserProfile { name: string; style: string; allergies: string[]; people: number; ages: string; robot: string; dietContext?: string; }
 interface ShoppingItem { id: string; name: string; checked: boolean; }
 interface BatchConfig { days: number; meals: ('lunch'|'dinner')[]; }
 type ViewState = 'auth' | 'onboarding' | 'dashboard' | 'pantry' | 'planner' | 'recipe-detail' | 'history' | 'shopping';
@@ -155,7 +156,8 @@ const DIET_OPTIONS = [
   { id: 'Keto', desc: 'Grasas saludables, cero carbos' },
   { id: 'Vegetariana', desc: 'Sin carne ni pescado' },
   { id: 'Vegana', desc: '100% origen vegetal' },
-  { id: 'Antiinflamatoria', desc: 'Para cuidar tu intestino' }
+  { id: 'Antiinflamatoria', desc: 'Para cuidar tu intestino' },
+  { id: 'Dieta Médica/Nutricionista', desc: 'Sigue el PDF adjunto' }
 ];
 
 const DISLIKES_OPTIONS = [
@@ -165,11 +167,7 @@ const DISLIKES_OPTIONS = [
 ];
 
 const ROBOT_OPTIONS = [
-  'Ninguno (A mano)',
-  'Robot tipo TM',
-  'Freidora de aire',
-  'Robot Multifunción',
-  'Olla lenta'
+  'Ninguno (A mano)', 'Robot tipo TM', 'Freidora de aire', 'Robot Multifunción', 'Olla lenta'
 ];
 
 const LOADING_MESSAGES = [
@@ -181,30 +179,41 @@ const LOADING_MESSAGES = [
   "Haciendo magia con lo que tienes... ✨"
 ];
 
-// --- 5. LÓGICA DE MOTOR COGNITIVO (TEXTO Y VISIÓN) ---
+// --- 5. LÓGICA DE IA CON FALLBACK Y ANTOJOS Y LECTOR DE PDF ---
+
+// 🚀 NUEVO: LECTOR DE PDF NUTRICIONAL
+const scanDietPDF = async (apiKey: string, base64File: string, mimeType: string): Promise<string> => {
+  try {
+    const genAI = new GoogleGenerativeAI(apiKey);
+    // Usamos 1.5 flash porque soporta archivos complejos como PDF
+    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+    const prompt = `Eres un nutricionista clínico experto. Analiza este informe de dieta personalizado en PDF. 
+    Tu objetivo es extraer un resumen EXTREMADAMENTE DETALLADO de las comidas de la semana y las calorías diarias exactas. 
+    Este resumen será usado por otro Chef IA para preparar un Batch Cooking perfecto. 
+    Devuelve un texto claro que indique: Calorías objetivo, macronutrientes, y una lista de los platos principales de la dieta.`;
+
+    const result = await model.generateContent([prompt, { inlineData: { data: base64File, mimeType } }]);
+    return result.response.text();
+  } catch (error) {
+    console.error("Error escaneando PDF de la Dieta:", error);
+    return "Error al analizar el PDF. Por favor, asegúrate de que el documento es legible.";
+  }
+};
 
 const scanIngredientsFromImage = async (apiKey: string, base64Image: string, mimeType: string): Promise<any[]> => {
   try {
     const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ 
-      model: "gemini-2.5-flash",
-      generationConfig: { responseMimeType: "application/json" }
-    });
+    const prompt = `Eres una IA experta en nutrición. Extrae SOLO los ingredientes. Tradúcelos a ESPAÑOL ESTÁNDAR. Clasifícalos en "category": 'veg', 'protein', 'dairy', 'pantry'. Devuelve SOLO JSON: [ { "name": "Tomate", "category": "veg" } ]`;
 
-    const prompt = `Eres un Asistente experto en nutrición y lectura de datos. Analiza esta imagen (puede ser un ticket de supermercado o una foto de una nevera/comida).
-    Tus reglas:
-    1. Extrae SOLO los ingredientes o alimentos. Puedes entender varios idiomas (Catalán, Español, etc) pero debes traducirlo todo al ESPAÑOL ESTÁNDAR.
-    2. Ignora completamente precios, marcas, cantidades complejas, fechas, papel higiénico, productos de limpieza u objetos que no se comen.
-    3. Traduce o limpia los nombres a genéricos (Ejemplo: en vez de "Pollo fileteado Hacendado", pon "Pollo").
-    4. Clasifícalos en "category" usando SOLO una de estas opciones: 'veg', 'protein', 'dairy', 'pantry'.
-    
-    Estructura JSON EXACTA obligatoria (devuelve solo un array):
-    [ { "name": "NombreIngrediente", "category": "veg" } ]`;
-
-    const result = await model.generateContent([
-      prompt,
-      { inlineData: { data: base64Image, mimeType: mimeType } }
-    ]);
+    let result;
+    try {
+      const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash", generationConfig: { responseMimeType: "application/json" } });
+      result = await model.generateContent([prompt, { inlineData: { data: base64Image, mimeType: mimeType } }]);
+    } catch (e) {
+      console.warn("⚠️ Servidor 2.5 saturado. Fallback a 1.5 en escáner...");
+      const backupModel = genAI.getGenerativeModel({ model: "gemini-1.5-flash", generationConfig: { responseMimeType: "application/json" } });
+      result = await backupModel.generateContent([prompt, { inlineData: { data: base64Image, mimeType: mimeType } }]);
+    }
 
     let rawText = result.response.text();
     rawText = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
@@ -222,76 +231,68 @@ const generateRealPlan = async (
   mode: 'aprovechamiento' | 'chef',
   planType: 'daily' | 'batch',
   batchConfig: BatchConfig,
+  craving: string,
   onAlert: (msg: string) => void
 ): Promise<MealPlan | null> => {
   try {
     if (!apiKey) throw new Error("Falta la API Key");
     const genAI = new GoogleGenerativeAI(apiKey.trim());
     
-    const model = genAI.getGenerativeModel({
-      model: "gemini-2.5-flash",
-      generationConfig: { responseMimeType: "application/json" }
-    });
-    
     const urgentIngs = ingredients.filter(i => i.expiryStatus === 'urgent').map(i => i.name).join(", ");
     const availableIngs = ingredients.map(i => i.name).join(", ");
-    const context = mode === 'aprovechamiento'
-      ? `CRÍTICO (caduca ya): ${urgentIngs}. OTROS: ${availableIngs}.`
-      : `USAR: ${availableIngs}.`;
+    const context = mode === 'aprovechamiento' ? `CRÍTICO (caduca ya): ${urgentIngs}. OTROS: ${availableIngs}.` : `USAR: ${availableIngs}.`;
     
     let safeAllergies: string[] = [];
     if (Array.isArray(profile.allergies)) safeAllergies = profile.allergies;
     else if (typeof profile.allergies === 'string') safeAllergies = [profile.allergies];
     const allergiesText = safeAllergies.length > 0 ? safeAllergies.join(", ") : "Ninguna";
 
+    const cravingInstruction = craving.trim() 
+      ? `\n\n🚨 ¡ÓRDEN MÁXIMA DEL CHEF!: El usuario tiene este antojo exacto: "${craving.trim()}". Tienes que basar la receta en esto. Si falta algo para cumplirlo, añádelo a la shopping_list.` 
+      : '';
+
+    // 🚀 INYECCIÓN DEL PDF CLÍNICO
+    const dietInstruction = profile.dietContext 
+      ? `\n\n🏥 ¡PROTOCOLO MÉDICO ACTIVADO!: El usuario sigue esta dieta estricta de su nutricionista: [ ${profile.dietContext} ]. 
+      ES OBLIGATORIO que diseñes las recetas (y especialmente el Batch Cooking) preparando ESTOS platos recomendados, adaptando las cantidades para cumplir con las calorías objetivo que se mencionan. 
+      Tus recetas deben ser clones deliciosos de la dieta médica proporcionada.`
+      : '';
+
     let taskPrompt = "";
     let jsonSchema = "";
 
     const modeInstructions = mode === 'aprovechamiento'
-      ? `¡ATENCIÓN! ESTÁS EN MODO 'CERO SOBRAS'. REGLA DE ORO: usa EXCLUSIVAMENTE los ingredientes disponibles. PROHIBIDO añadir ingredientes principales nuevos a la 'shopping_list'. 
-        CRÍTICO: El campo 'wasteValue' NUNCA puede ser 0. Debes asignar un valor estimado (Ej: 3.50) que represente el dinero salvado.`
-      : `Estás en MODO CHEF. Libertad creativa. Puedes añadir ingredientes a la 'shopping_list' si es necesario. wasteValue puede ser bajo o 0.`;
+      ? `ESTÁS EN MODO 'CERO SOBRAS'. Usa EXCLUSIVAMENTE los ingredientes disponibles (salvo que la dieta médica te exija comprar algo vital). Asigna un 'wasteValue' (Ej: 3.50) del dinero salvado de la basura.`
+      : `MODO CHEF. Libertad creativa. Puedes añadir ingredientes a la 'shopping_list' si es necesario.`;
 
-    const commonRules = `
-      REGLAS GENERALES ESTRICTAS:
-      1. GRAMOS EXACTOS. Adapta todo para ${profile.people} personas (${profile.ages}).
-      2. Adapta los pasos a: ${profile.robot || 'olla/sartén'}.
-      3. REGLA ANTI-ESPECIAS: NUNCA incluyas sal, pimienta, aceite, agua o especias en la 'shopping_list'.
-      4. TÍTULOS CLAROS: El 'title' debe ser el nombre real y claro del plato (Ej: 'Pollo asado al limón'). PROHIBIDO usar nombres poéticos o abstractos en el título.
-      5. TONO: Descripciones muy creativas, divertidas y mágicas.
-      6. REGLA DE CENAS LIGERAS: Las recetas asignadas a 'dinner' o 'dinner_alt' DEBEN SER CENAS MUY LIGERAS (ensaladas, pescado, tortillas, cremas). PROHIBIDO estofados, legumbres pesadas o grandes platos de pasta por la noche.
-      7. BENEFICIO DE SALUD: Llena el campo 'health_benefit' con una frase súper corta y atractiva sobre los beneficios de este plato para el cuerpo (Ej: "Proteína pura para tus músculos 💪", o "Muy ligero para dormir del tirón 🌙").
-    `;
+    const commonRules = `REGLAS GENERALES: 1. GRAMOS EXACTOS para ${profile.people} personas. 2. Usa: ${profile.robot || 'olla/sartén'}. 3. TÍTULOS CLAROS. 4. CENAS LIGERAS (Si no están definidas por la dieta médica). 5. NO incluyas sal/agua en shopping_list.`;
 
     if (planType === 'daily') {
-      taskPrompt = `TAREA: Menú 1 día. Genera Opción A y B para Almuerzo y Cena. Crea 'shopping_list' con lo que falta.\n${modeInstructions}`;
+      taskPrompt = `TAREA: Menú 1 día. Genera Opción A y B para Almuerzo y Cena.\n${modeInstructions}`;
       jsonSchema = `ESTRUCTURA JSON EXACTA: { "type": "daily", "lunch": {Recipe}, "lunch_alt": {Recipe}, "dinner": {Recipe}, "dinner_alt": {Recipe}, "shopping_list": ["Ingrediente 1"] }`;
     } else {
-      taskPrompt = `TAREA: BATCH COOKING de ${batchConfig.days} DÍAS. Solo recetas: ${batchConfig.meals.join(" y ")}. 
-        REGLA BATCH 1: Prioriza el horno en 'step_by_step' para asar a la vez.
-        REGLA BATCH 2: No inventes tareas sin ingredientes.
-        REGLA BATCH 3: En 'storage_tips', di qué plato va en cada tupper.
-        ${modeInstructions}`;
+      taskPrompt = `TAREA: BATCH COOKING CLÍNICO de ${batchConfig.days} DÍAS. Diseña un plan de preparación masiva (2 horas de domingo) para cocinar los platos de la dieta.\n${modeInstructions}`;
       jsonSchema = `ESTRUCTURA JSON EXACTA: { "type": "batch", "batch_masterclass": { "intro": "Resumen", "storage_tips": ["..."], "step_by_step": [{"phase": "Fase", "tasks": ["..."]}] }, "days": [ { "day": 1, "lunch": {Recipe}, "dinner": {Recipe} } ], "shopping_list": ["Ingrediente 1"] }`;
     }
 
-    const basePrompt = `
-      Chef Experto con alma de poeta. PERFIL: ${profile.style}. PAX: ${profile.people} (${profile.ages}). ODIOS: ${allergiesText}.
-      INGREDIENTES EN NEVERA: ${context}.
-      ${taskPrompt}
-      ${commonRules}
-      Formato interno de Recipe: {"title":"", "description":"", "health_benefit":"", "time":"", "calories":0, "ingredients":[""], "steps":[""], "priceEstimate":0, "wasteValue":0}
-    `;
+    const basePrompt = `Chef Experto. PERFIL: ${profile.style}. PAX: ${profile.people}. ODIOS: ${allergiesText}. INGREDIENTES: ${context}. ${taskPrompt} ${commonRules} ${cravingInstruction} ${dietInstruction} \nRecipe format: {"title":"","description":"","health_benefit":"","time":"","calories":0,"ingredients":[""],"steps":[""],"priceEstimate":0,"wasteValue":0}`;
+    const fullPrompt = basePrompt + "\n" + jsonSchema;
 
-    const result = await model.generateContent(basePrompt + "\n" + jsonSchema);
+    let result;
+    try {
+      const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash", generationConfig: { responseMimeType: "application/json" } });
+      result = await model.generateContent(fullPrompt);
+    } catch (error: any) {
+      console.warn("⚠️ Servidor 2.5 saturado. Fallback a 1.5...");
+      const backupModel = genAI.getGenerativeModel({ model: "gemini-1.5-flash", generationConfig: { responseMimeType: "application/json" } });
+      result = await backupModel.generateContent(fullPrompt);
+    }
     
     let rawText = result.response.text();
     rawText = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
     
     const parsed = JSON.parse(rawText);
-    
-    if (POSTHOG_KEY) posthog.capture('plan_generated', { mode, planType, days: batchConfig.days });
-    
+    if (POSTHOG_KEY) posthog.capture('plan_generated', { mode, planType, days: batchConfig.days, has_craving: !!craving, has_diet: !!profile.dietContext });
     return parsed;
   } catch (error: any) {
     console.error("Error silencioso del motor:", error);
@@ -343,8 +344,96 @@ const CustomConfirm = ({ message, onConfirm, onCancel }: { message: string, onCo
   );
 };
 
+// 🚀 MURO DE PAGO (PAYWALL) 
+const PaywallModal = ({ onClose, onWatchAd }: { onClose: () => void, onWatchAd: () => void }) => {
+  const [loadingAd, setLoadingAd] = useState(false);
+
+  const handleWatchAd = () => {
+    setLoadingAd(true);
+    setTimeout(() => { setLoadingAd(false); onWatchAd(); }, 3000);
+  };
+
+  if (loadingAd) {
+    return (
+      <div className="fixed inset-0 bg-stone-900/90 backdrop-blur-md flex items-center justify-center z-[300] animate-in fade-in">
+        <div className="text-center">
+          <Video size={64} className="text-white mx-auto mb-4 animate-pulse" />
+          <p className="text-white font-bold text-lg mb-2">Cargando la Magia...</p>
+          <p className="text-stone-400 text-sm">Mostrando mensaje de nuestros sponsors</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 bg-stone-900/60 backdrop-blur-md flex items-end justify-center p-4 z-[200] animate-in fade-in duration-300">
+      <div className="bg-white w-full max-w-md rounded-[2.5rem] p-6 shadow-[0_-20px_60px_rgba(0,0,0,0.3)] animate-in slide-in-from-bottom-8 relative overflow-hidden max-h-[90vh] overflow-y-auto no-scrollbar">
+        <div className="absolute top-0 left-0 w-full h-3 bg-gradient-to-r from-amber-300 via-yellow-400 to-orange-400"></div>
+        <button onClick={onClose} className="absolute top-6 right-6 text-stone-400 hover:text-stone-800 bg-stone-50 p-2 rounded-full active:scale-90 transition-all"><X size={20}/></button>
+        
+        <div className="text-center mt-4 mb-8">
+          <div className="w-16 h-16 bg-gradient-to-br from-yellow-100 to-amber-50 rounded-full flex items-center justify-center mx-auto mb-4 shadow-inner ring-4 ring-yellow-50">
+            <Crown size={32} className="text-amber-500 animate-wiggle"/>
+          </div>
+          <h2 className="text-2xl font-black text-stone-800 tracking-tight">PlatoPlan <span className="text-amber-500">Premium</span></h2>
+          <p className="text-stone-500 text-sm font-medium mt-1">Desbloquea todo el poder del Chef</p>
+        </div>
+
+        <div className="space-y-3 mb-8">
+          <div className="relative p-5 rounded-[1.5rem] border-2 border-amber-400 bg-amber-50/30 flex justify-between items-center cursor-pointer transform scale-[1.02] shadow-[0_10px_20px_rgba(251,191,36,0.15)]">
+            <div className="absolute -top-3 left-4 bg-amber-400 text-white text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full shadow-sm">
+              Prueba gratis 14 días
+            </div>
+            <div>
+              <h3 className="font-black text-stone-800 text-lg">Anual</h3>
+              <p className="text-stone-500 text-xs font-bold line-through">3,99€ /mes</p>
+              <p className="text-amber-600 text-sm font-black mt-0.5">2,49€ <span className="text-xs font-bold text-amber-600/70">/mes</span></p>
+            </div>
+            <div className="text-right">
+              <h3 className="font-black text-stone-800 text-xl">29,99€ <span className="text-xs font-bold text-stone-400">/año</span></h3>
+              <div className="mt-2 w-6 h-6 rounded-full bg-amber-400 flex items-center justify-center ml-auto">
+                <Check size={14} className="text-white" strokeWidth={3}/>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-5 rounded-[1.5rem] border border-stone-200 bg-white flex justify-between items-center cursor-pointer hover:border-amber-300 transition-all">
+            <div><h3 className="font-black text-stone-800 text-lg">Mensual</h3></div>
+            <div className="text-right flex items-center gap-4">
+              <h3 className="font-black text-stone-800 text-xl">3,99€ <span className="text-xs font-bold text-stone-400">/mes</span></h3>
+              <div className="w-6 h-6 rounded-full border-2 border-stone-200"></div>
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-stone-50 rounded-[1.5rem] p-5 mb-8 border border-stone-100">
+          <h4 className="font-black text-stone-800 mb-4 text-sm uppercase tracking-widest">Beneficios Premium</h4>
+          <ul className="space-y-3">
+            <li className="flex items-center gap-3 text-sm font-bold text-stone-600"><Sparkles size={16} className="text-amber-500"/> Magia ilimitada sin interrupciones</li>
+            <li className="flex items-center gap-3 text-sm font-bold text-stone-600"><FileText size={16} className="text-amber-500"/> Modo Nutricionista Estricto</li>
+            <li className="flex items-center gap-3 text-sm font-bold text-stone-600"><Camera size={16} className="text-amber-500"/> Escáner de tickets infinito</li>
+            <li className="flex items-center gap-3 text-sm font-bold text-stone-600"><XOctagon size={16} className="text-amber-500"/> Cero anuncios, experiencia fluida</li>
+          </ul>
+        </div>
+
+        <button className="w-full py-5 bg-gradient-to-r from-amber-400 to-orange-500 text-white rounded-[1.5rem] font-black text-lg shadow-[0_10px_25px_rgba(245,158,11,0.4)] active:scale-95 transition-all mb-4">
+          Comenzar prueba gratis
+        </button>
+
+        <button onClick={handleWatchAd} className="w-full py-4 bg-white border-2 border-stone-100 text-stone-500 rounded-[1.5rem] font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-all hover:bg-stone-50">
+          <Video size={18} className="text-stone-400"/> 1 Magia Extra (Ver Anuncio)
+        </button>
+
+        <p className="text-center text-[9px] text-stone-400 font-medium mt-6 px-4 leading-relaxed">
+          Cancela cuando quieras en los ajustes de tu cuenta. Al suscribirte aceptas nuestros Términos y Condiciones.
+        </p>
+      </div>
+    </div>
+  );
+};
+
 const FormattedText = ({ text }: { text: string }) => {
-  if (!text || typeof text !== 'string') return null;
+  if (typeof text !== 'string') return null;
   const parts = text.split(/(\*\*.*?\*\*)/g);
   return (
     <span>
@@ -357,7 +446,7 @@ const FormattedText = ({ text }: { text: string }) => {
   );
 };
 
-const PsychologicalLoader = ({ startTime, mode = 'recipe' }: { startTime: number, mode?: 'recipe' | 'scanner' }) => {
+const PsychologicalLoader = ({ startTime, mode = 'recipe' }: { startTime: number, mode?: 'recipe' | 'scanner' | 'diet' }) => {
   const [progress, setProgress] = useState(0);
   const [msgIdx, setMsgIdx] = useState(0);
   
@@ -368,8 +457,16 @@ const PsychologicalLoader = ({ startTime, mode = 'recipe' }: { startTime: number
     "¡Casi lo tengo! Clasificando todo en su cajón... 🧊"
   ];
 
-  const messagesToUse = mode === 'scanner' ? SCANNER_MESSAGES : LOADING_MESSAGES;
-  const totalTime = mode === 'scanner' ? 8000 : 14000;
+  const DIET_MESSAGES = [
+    "🩺 El Chef se está poniendo la bata médica...",
+    "Analizando tus macros y calorías objetivo... ⚖️",
+    "Leyendo los platos del nutricionista... 🥗",
+    "Memorizando el plan para el Batch Cooking... 🧠",
+    "¡Entendido! Modo Clínico Activado. ✨"
+  ];
+
+  const messagesToUse = mode === 'scanner' ? SCANNER_MESSAGES : mode === 'diet' ? DIET_MESSAGES : LOADING_MESSAGES;
+  const totalTime = mode === 'scanner' || mode === 'diet' ? 8000 : 14000;
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -390,6 +487,8 @@ const PsychologicalLoader = ({ startTime, mode = 'recipe' }: { startTime: number
       <div className="w-24 h-24 bg-teal-50 rounded-[2rem] flex items-center justify-center mx-auto mb-8 shadow-inner animate-pulse-glow rotate-3">
         {mode === 'scanner' 
           ? <Camera className="text-teal-500 animate-wiggle transform -rotate-3" size={48} />
+          : mode === 'diet' 
+          ? <FileText className="text-teal-500 animate-wiggle transform -rotate-3" size={48} />
           : <ChefHat className="text-teal-500 animate-wiggle transform -rotate-3" size={48} />
         }
       </div>
@@ -474,8 +573,25 @@ const AuthView = ({ onAlert }: AuthViewProps) => {
             {loading ? <Loader2 className="animate-spin" size={24}/> : (isSignUp ? 'Unirse a la tribu ✨' : 'Entrar a la cocina 🍳')}
           </button>
           
+          <div className="relative flex py-4 items-center">
+            <div className="flex-grow border-t border-stone-200"></div>
+            <span className="flex-shrink-0 mx-4 text-stone-400 text-xs font-bold uppercase tracking-widest">O entra con</span>
+            <div className="flex-grow border-t border-stone-200"></div>
+          </div>
+
+          <div className="flex gap-3">
+            <button className="flex-1 py-4 bg-white border border-stone-200 rounded-[1.2rem] font-bold text-sm text-stone-700 flex items-center justify-center gap-2 active:scale-95 transition-all shadow-sm hover:bg-stone-50">
+              <svg className="w-5 h-5" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
+              Google
+            </button>
+            <button className="flex-1 py-4 bg-black text-white rounded-[1.2rem] font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-all shadow-sm hover:bg-stone-800">
+              <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.04 2.26-.79 3.59-.79 1.56 0 2.95.69 3.77 1.83-3.21 1.98-2.63 6.01.6 7.24-.71 1.73-1.6 3.42-3.04 3.89zm-4.32-13.6c-.22-2.5 2.04-4.58 4.39-4.68.32 2.59-2.27 4.67-4.39 4.68z"/></svg>
+              Apple
+            </button>
+          </div>
+          
           <p onClick={() => setIsSignUp(!isSignUp)} className="text-center text-stone-400 font-bold text-sm cursor-pointer mt-6 hover:text-stone-600 transition-colors">
-            {isSignUp ? '¿Ya tienes cuenta? Inicia sesión aquí 👇' : '¿Eres nuevo? Crea tu cuenta gratis 🎁'}
+            {isSignUp ? '¿Ya tienes cuenta? Inicia sesión aquí 👇' : '¿Eres nuevo? Crea tu cuenta con Email 🎁'}
           </p>
         </div>
       </div>
@@ -488,36 +604,11 @@ const OnboardingView = ({ onComplete }: OnboardingProps) => {
   const [step, setStep] = useState(0); 
   
   const INTRO_SLIDES = [
-    { 
-      title: "El Escáner Mágico", 
-      text: "Hazle una foto a tu ticket del súper o a tu encimera. Nuestro Asistente Virtual identificará y ordenará toda tu comida en un segundo. 📸", 
-      icon: <Camera size={80} className="text-stone-700"/>, 
-      color: "bg-teal-100" 
-    },
-    { 
-      title: "Magia Anti-Sobras", 
-      text: "Dile al Chef qué ingredientes están a punto de caducar y él inventará una receta de aprovechamiento espectacular de la nada. 🦸‍♂️", 
-      icon: <Leaf size={80} className="text-stone-700"/>, 
-      color: "bg-green-100" 
-    },
-    { 
-      title: "El Tinder del Sabor", 
-      text: "Desliza recetas a la izquierda si no te apetecen, y a la derecha si te enamoran. Comer sano ahora es un juego. 💖", 
-      icon: <Heart size={80} className="text-stone-700"/>, 
-      color: "bg-rose-100" 
-    },
-    { 
-      title: "La Hucha Feliz", 
-      text: "Cada vez que cocinas en casa en vez de pedir comida o ir a restaurantes, tu cerdito se llena. Mira cuánto ahorras al mes sin darte cuenta. 🐷", 
-      icon: <TrendingUp size={80} className="text-stone-700"/>, 
-      color: "bg-orange-100" 
-    },
-    { 
-      title: "Lista Inteligente", 
-      text: "Lo que te falte se añade solo a la lista de la compra. Tacha en el súper con un solo toque y domina tus recados. 🛒", 
-      icon: <CheckCircle2 size={80} className="text-stone-700"/>, 
-      color: "bg-blue-100" 
-    }
+    { title: "El Escáner Mágico", text: "Hazle una foto a tu ticket del súper o a tu encimera. Nuestro Asistente Virtual identificará y ordenará toda tu comida en un segundo. 📸", icon: <Camera size={80} className="text-stone-700"/>, color: "bg-teal-100" },
+    { title: "Magia Anti-Sobras", text: "Dile al Chef qué ingredientes están a punto de caducar y él inventará una receta de aprovechamiento espectacular de la nada. 🦸‍♂️", icon: <Leaf size={80} className="text-stone-700"/>, color: "bg-green-100" },
+    { title: "Batch Cooking Clínico", text: "Sube el PDF de tu nutricionista y el Chef te organizará la semana para cocinar tu dieta entera en 2 horas los domingos. 🩺", icon: <FileText size={80} className="text-stone-700"/>, color: "bg-amber-100" },
+    { title: "La Hucha Feliz", text: "Cada vez que cocinas en casa en vez de pedir comida o ir a restaurantes, tu cerdito se llena. Mira cuánto ahorras al mes sin darte cuenta. 🐷", icon: <TrendingUp size={80} className="text-stone-700"/>, color: "bg-orange-100" },
+    { title: "Lista Inteligente", text: "Lo que te falte se añade solo a la lista de la compra. Tacha en el súper con un solo toque y domina tus recados. 🛒", icon: <CheckCircle2 size={80} className="text-stone-700"/>, color: "bg-blue-100" }
   ];
 
   return (
@@ -613,7 +704,6 @@ const DashboardView = ({ savings, wasteSaved, totalItems, profileName, urgentCou
           <p className="text-stone-400 text-sm font-bold mt-1">{randomGreeting}</p>
         </div>
         <div className="flex flex-col items-end gap-2">
-           {/* 🚀 BOTÓN DE AJUSTES GLOBALES */}
            <div onClick={onOpenSettings} className="bg-white w-12 h-12 rounded-[1rem] shadow-[0_5px_15px_rgba(0,0,0,0.05)] border border-stone-100 flex items-center justify-center cursor-pointer active:scale-90 transition-transform">
              <Settings2 className="text-teal-500" size={24} />
            </div>
@@ -966,14 +1056,16 @@ const HistoryView = ({ history, onDeleteAll, onDeleteRecipe, onViewRecipe }: His
   );
 };
 
-interface TribeSettingsProps { profile: UserProfile; setProfile: (p: UserProfile) => void; onClose: () => void; onLogout: () => void; onAlert: (m:string)=>void; }
-const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert }: TribeSettingsProps) => {
+interface TribeSettingsProps { profile: UserProfile; setProfile: (p: UserProfile) => void; onClose: () => void; onLogout: () => void; onAlert: (m:string)=>void; onOpenPaywall: () => void; }
+const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpenPaywall }: TribeSettingsProps) => {
   const [l, setL] = useState(profile);
   const [customAllergy, setCustomAllergy] = useState('');
   const [pushGranted, setPushGranted] = useState(false);
+  const [isScanningDiet, setIsScanningDiet] = useState(false);
+  const [dietScanStartTime, setDietScanStartTime] = useState(0);
 
   useEffect(() => {
-    setL(profile); // Asegura que siempre coge los datos actualizados
+    setL(profile);
     if (typeof window !== 'undefined' && OneSignal && isOneSignalInitialized) {
       setPushGranted(Notification.permission === "granted");
     }
@@ -993,20 +1085,84 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert }: Trib
       if (typeof window !== 'undefined' && OneSignal && isOneSignalInitialized) {
         await OneSignal.Slidedown.promptPush();
         setPushGranted(Notification.permission === "granted");
-      } else {
-        onAlert("Las notificaciones están bloqueadas en tu navegador o dispositivo.");
-      }
+      } else { onAlert("Las notificaciones están bloqueadas en tu navegador o dispositivo."); }
     } catch (error) { onAlert("Algo falló al pedir permisos."); }
   };
+
+  // 🚀 LA MAGIA DE SUBIR EL PDF DE LA DIETA
+  const handleDietUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!GEMINI_API_KEY) return onAlert("Falta la clave mágica del Chef (API KEY).");
+
+    setIsScanningDiet(true);
+    setDietScanStartTime(Date.now());
+
+    const reader = new FileReader();
+    reader.onloadend = async () => {
+      const base64String = (reader.result as string).split(',')[1];
+      const dietSummary = await scanDietPDF(GEMINI_API_KEY, base64String, file.type);
+      
+      if (dietSummary && !dietSummary.includes("Error")) {
+         setL({ ...l, dietContext: dietSummary, style: 'Dieta Médica/Nutricionista' });
+         onAlert(`¡Dieta escaneada con éxito! El Chef ha memorizado tus calorías y platos recomendados. 🩺✨`);
+      } else {
+         onAlert("Mmm... No he podido leer bien ese PDF. ¿Estás seguro de que es un documento de texto claro?");
+      }
+      setIsScanningDiet(false);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  if (isScanningDiet) {
+    return (
+      <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-md flex items-center justify-center p-4 z-[100] animate-in fade-in duration-300">
+         <div className="w-full max-w-md">
+            <PsychologicalLoader startTime={dietScanStartTime} mode="diet" />
+         </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-md flex items-end justify-center p-4 z-[100] animate-in fade-in duration-300">
       <div className="bg-white w-full max-w-md rounded-[3rem] p-8 shadow-[0_-20px_60px_rgba(0,0,0,0.2)] animate-in slide-in-from-bottom-8 border-t border-white/50 relative overflow-hidden max-h-[90vh] overflow-y-auto no-scrollbar">
         <div className="w-16 h-1.5 bg-stone-300/50 rounded-full mx-auto mb-6"></div>
         <button onClick={onClose} className="absolute top-6 right-6 text-stone-400 hover:text-stone-800 bg-stone-50 p-2 rounded-full active:scale-90"><X size={20}/></button>
-        <h2 className="text-2xl font-black text-stone-800 mb-8 flex items-center gap-2"><Settings2 className="text-teal-500"/> Ajustes Globales</h2>
+        <h2 className="text-2xl font-black text-stone-800 mb-6 flex items-center gap-2"><Settings2 className="text-teal-500"/> Ajustes Globales</h2>
         
+        <button onClick={onOpenPaywall} className="w-full mb-8 py-5 bg-gradient-to-r from-amber-400 to-orange-500 text-white rounded-[1.5rem] font-black text-lg shadow-[0_10px_25px_rgba(245,158,11,0.4)] active:scale-95 transition-all flex justify-center items-center gap-2">
+          <Crown size={22} className="animate-wiggle" /> Hacerse PRO
+        </button>
+
         <div className="space-y-8">
+          
+          {/* 🚀 CAJA DE LA DIETA NUTRICIONAL */}
+          <div className="bg-teal-50/50 rounded-[1.5rem] p-5 border border-teal-100 shadow-sm relative overflow-hidden group">
+            <div className="absolute top-0 right-0 w-32 h-32 bg-teal-100 rounded-full blur-3xl -mr-10 -mt-10"></div>
+            <h4 className="font-black text-teal-900 mb-2 flex items-center gap-2"><FileText size={18} className="text-teal-500"/> Tu Plan Nutricional</h4>
+            
+            {l.dietContext ? (
+               <div className="relative z-10">
+                 <p className="text-xs text-teal-800 font-medium mb-4 line-clamp-3 leading-relaxed border-l-2 border-teal-300 pl-3">
+                   {l.dietContext}
+                 </p>
+                 <button onClick={() => setL({...l, dietContext: undefined})} className="text-[10px] font-black uppercase tracking-widest text-rose-500 bg-rose-50 px-3 py-1.5 rounded-lg active:scale-95">Borrar Dieta</button>
+               </div>
+            ) : (
+               <div className="relative z-10">
+                 <p className="text-xs text-teal-700/80 font-medium mb-4 leading-relaxed">
+                   Sube el PDF de tu nutricionista. El Chef lo leerá y adaptará todo el Batch Cooking a tus calorías exactas.
+                 </p>
+                 <input type="file" accept=".pdf" id="diet-upload" className="hidden" onChange={handleDietUpload} />
+                 <label htmlFor="diet-upload" className="bg-teal-500 text-white px-4 py-2.5 rounded-xl font-bold text-xs shadow-md active:scale-95 cursor-pointer flex items-center justify-center gap-2 w-fit">
+                   <Plus size={16} /> Subir Dieta PDF
+                 </label>
+               </div>
+            )}
+          </div>
+
           <div>
             <label className="text-[10px] font-black text-stone-400 uppercase tracking-widest mb-3 block">Comensales y Edades</label>
             <div className="flex gap-4 items-center mb-4 bg-stone-50 p-2 rounded-[1.5rem] w-fit border border-stone-100">
@@ -1068,12 +1224,14 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert }: Trib
   );
 };
 
-interface PlannerProps { plan: MealPlan | null; onReset: () => void; loading: boolean; loadingStartTime: number; onGenerate: () => void; planType: 'daily'|'batch'; setPlanType: (t: 'daily'|'batch') => void; mode: 'aprovechamiento'|'chef'; setMode: (m: 'aprovechamiento'|'chef') => void; profile: UserProfile; onViewRecipe: (r: Recipe) => void; batchConfig: BatchConfig; setBatchConfig: (c: BatchConfig) => void; onAddMissingToShoppingList: (i: string[]) => void; onAlert: (m:string)=>void; onOpenSettings: () => void; }
+interface PlannerProps { plan: MealPlan | null; onReset: () => void; loading: boolean; loadingStartTime: number; onGenerate: (craving: string) => void; planType: 'daily'|'batch'; setPlanType: (t: 'daily'|'batch') => void; mode: 'aprovechamiento'|'chef'; setMode: (m: 'aprovechamiento'|'chef') => void; profile: UserProfile; onViewRecipe: (r: Recipe) => void; batchConfig: BatchConfig; setBatchConfig: (c: BatchConfig) => void; onAddMissingToShoppingList: (i: string[]) => void; onAlert: (m:string)=>void; onOpenSettings: () => void; }
 const PlannerView = ({ plan, onReset, loading, loadingStartTime, onGenerate, planType, setPlanType, mode, setMode, profile, onViewRecipe, batchConfig, setBatchConfig, onAddMissingToShoppingList, onAlert, onOpenSettings }: PlannerProps) => {
   const [swipePhase, setSwipePhase] = useState<'lunch' | 'dinner' | 'done'>('lunch');
   const [lunchRejected, setLunchRejected] = useState(false);
   const [dinnerRejected, setDinnerRejected] = useState(false);
   const [animationClass, setAnimationClass] = useState('');
+  
+  const [craving, setCraving] = useState('');
 
   useEffect(() => {
     if (plan && plan.type === 'daily') { setSwipePhase('lunch'); setLunchRejected(false); setDinnerRejected(false); setAnimationClass(''); }
@@ -1138,13 +1296,21 @@ const PlannerView = ({ plan, onReset, loading, loadingStartTime, onGenerate, pla
       </div>
 
       {!plan && !loading && (
-        <div className="mb-8 bg-white p-5 rounded-[2rem] border border-stone-100 shadow-sm">
+        <div className="mb-8 bg-white p-5 rounded-[2rem] border border-stone-100 shadow-sm relative overflow-hidden">
+          {profile.dietContext && <div className="absolute top-0 right-0 w-2 h-full bg-teal-400"></div>}
           <div className="flex justify-between items-center mb-2">
             <span className="text-xs font-black text-teal-600 bg-teal-50 px-3 py-1 rounded-lg uppercase tracking-widest">Paso 1</span>
-            <button onClick={onOpenSettings} className="text-xs font-bold text-stone-400 underline">Editar Ajustes</button>
+            <button onClick={onOpenSettings} className="text-xs font-bold text-stone-400 underline hover:text-stone-600">Editar Ajustes</button>
           </div>
           <h3 className="font-black text-stone-800 mb-1">¿Para quién cocinamos?</h3>
-          <p className="text-sm text-stone-500 font-medium capitalize">{profile.people} personas • Dieta {profile.style}</p>
+          <p className="text-sm text-stone-500 font-medium capitalize mb-2">{profile.people} personas • Dieta {profile.style}</p>
+          
+          {profile.dietContext && (
+            <div className="mt-3 bg-teal-50/50 p-3 rounded-xl border border-teal-100 flex items-center gap-2">
+              <FileText size={16} className="text-teal-500" />
+              <span className="text-xs font-bold text-teal-800">Modo Clínico: El Chef adaptará todo a tu PDF.</span>
+            </div>
+          )}
         </div>
       )}
 
@@ -1199,15 +1365,31 @@ const PlannerView = ({ plan, onReset, loading, loadingStartTime, onGenerate, pla
               <span className="text-[10px] font-bold opacity-60">El Chef crea libremente</span>
             </button>
           </div>
+
+          <div className="mb-8">
+            <div className="mb-2 flex items-center gap-2">
+               <span className="text-xs font-black text-teal-600 bg-teal-50 px-3 py-1 rounded-lg uppercase tracking-widest">Opcional</span>
+               <h3 className="font-black text-stone-800">¿Tienes algún antojo? 🤤</h3>
+            </div>
+            <div className="relative group">
+              <Search className="absolute left-5 top-5 text-stone-400 group-focus-within:text-teal-500 transition-colors" size={20}/>
+              <input 
+                value={craving} 
+                onChange={e => setCraving(e.target.value)} 
+                placeholder="Ej: Pollo al horno, me apetece alioli..." 
+                className="w-full p-5 pl-14 bg-white border-2 border-stone-100 shadow-sm rounded-[1.5rem] outline-none font-bold text-stone-700 focus:border-teal-400 transition-all" 
+              />
+            </div>
+          </div>
           
-          <button onClick={onGenerate} className="w-full bg-stone-900 text-white py-6 rounded-[2rem] font-black text-xl shadow-[0_15px_40px_rgba(0,0,0,0.25)] active:scale-95 flex items-center justify-center gap-3 overflow-hidden group hover:bg-black hover:shadow-[0_20px_50px_rgba(0,0,0,0.3)] transition-all">
+          <button onClick={() => onGenerate(craving)} className="w-full bg-stone-900 text-white py-6 rounded-[2rem] font-black text-xl shadow-[0_15px_40px_rgba(0,0,0,0.25)] active:scale-95 flex items-center justify-center gap-3 overflow-hidden group hover:bg-black hover:shadow-[0_20px_50px_rgba(0,0,0,0.3)] transition-all">
             <ChefHat size={24} className="group-hover:animate-wiggle"/> <span className="relative z-10">¡Que surja la Magia! ✨</span>
             <div className="animate-shimmer absolute inset-0 opacity-20"></div>
           </button>
         </div>
       )}
 
-      {loading && <PsychologicalLoader startTime={loadingStartTime} />}
+      {loading && <PsychologicalLoader startTime={loadingStartTime} mode={profile.dietContext && planType === 'batch' ? 'diet' : 'recipe'} />}
 
       {plan && !loading && (
         <div className="space-y-6 animate-in slide-in-from-bottom-8">
@@ -1231,7 +1413,10 @@ const PlannerView = ({ plan, onReset, loading, loadingStartTime, onGenerate, pla
 
           {(plan.type === 'batch' || swipePhase === 'done') && (
             <>
-              <h3 className="text-2xl font-black text-stone-800 mb-6 px-2 flex items-center gap-2 animate-fade-slide"><Utensils className="text-teal-500"/> ¡Menú de Campeones! 🏆</h3>
+              <h3 className="text-2xl font-black text-stone-800 mb-6 px-2 flex items-center gap-2 animate-fade-slide">
+                <Utensils className="text-teal-500"/> 
+                {profile.dietContext ? "¡Tu Dieta en Tuppers! 🏆" : "¡Menú de Campeones! 🏆"}
+              </h3>
               
               <div className="space-y-6 mb-10">
                 {(daysToRender || []).map((day: any, idx: number) => (
@@ -1496,8 +1681,8 @@ export default function App() {
   const [batchConfig, setBatchConfig] = useState<BatchConfig>({ days: 3, meals: ['lunch', 'dinner'] });
   const [showConfirm, setShowConfirm] = useState(false);
   
-  // 🚀 ESTADO PARA CONTROLAR EL MENÚ DE AJUSTES GLOBALES
   const [showGlobalSettings, setShowGlobalSettings] = useState(false);
+  const [showPaywall, setShowPaywall] = useState(false);
 
   const navigateTo = useCallback((newView: ViewState) => {
     localStorage.setItem('platoplan_current_view', newView);
@@ -1605,11 +1790,11 @@ export default function App() {
     });
   }, [user]);
 
-  const generate = useCallback(async () => {
+  const generate = useCallback(async (cravingText: string = '') => {
     if (!GEMINI_API_KEY) return setAlertMessage("Falta la clave mágica del Chef (API KEY). 🔌");
     if (ingredients.length === 0 && mode === 'aprovechamiento') return setAlertMessage("¡Tu nevera está vacía! Añade algo para hacer magia de aprovechamiento. 🧊");
     setLoading(true); setLoadingStartTime(Date.now()); 
-    const data = await generateRealPlan(GEMINI_API_KEY, ingredients, profile, mode, planType, batchConfig, setAlertMessage);
+    const data = await generateRealPlan(GEMINI_API_KEY, ingredients, profile, mode, planType, batchConfig, cravingText, setAlertMessage);
     if (data) {
       if (data.lunch) data.lunch.id = Date.now().toString() + "-L";
       if (data.dinner) data.dinner.id = Date.now().toString() + "-D";
@@ -1695,57 +1880,38 @@ export default function App() {
       <CustomAlert message={alertMessage} onClose={() => setAlertMessage('')} />
       {confirmAction && <CustomConfirm message={confirmAction.message} onConfirm={confirmAction.onConfirm} onCancel={() => setConfirmAction(null)} />}
 
-      {/* 🚀 MODAL GLOBAL DE AJUSTES (ACCESIBLE DESDE CUALQUIER PARTE) */}
+      {/* 🚀 MODAL DE PAGO (PAYWALL VIP) */}
+      {showPaywall && (
+        <PaywallModal 
+          onClose={() => setShowPaywall(false)} 
+          onWatchAd={() => {
+            setShowPaywall(false);
+            setAlertMessage("¡Magia recuperada! Tienes 1 uso extra por ver el vídeo. ✨");
+          }} 
+        />
+      )}
+
       {showGlobalSettings && (
         <TribeSettings 
           profile={profile} 
           setProfile={(p) => { saveProfileCloud(p); setShowGlobalSettings(false); }} 
           onClose={() => setShowGlobalSettings(false)} 
           onLogout={handleLogout} 
-          onAlert={setAlertMessage} 
+          onAlert={setAlertMessage}
+          onOpenPaywall={() => {
+            setShowGlobalSettings(false);
+            setShowPaywall(true);
+          }}
         />
       )}
 
       <main className="flex-1 overflow-y-auto no-scrollbar pb-32 scroll-smooth">
-        {view === 'dashboard' && (
-          <DashboardView 
-            savings={savings} 
-            wasteSaved={wasteSaved} 
-            totalItems={ingredients.length} 
-            profileName={profile.name} 
-            urgentCount={urgentCount} 
-            onViewPantry={() => navigateTo('pantry')} 
-            streak={streak} 
-            onOpenSettings={() => setShowGlobalSettings(true)} 
-          />
-        )}
+        {view === 'dashboard' && <DashboardView savings={savings} wasteSaved={wasteSaved} totalItems={ingredients.length} profileName={profile.name} urgentCount={urgentCount} onViewPantry={() => navigateTo('pantry')} streak={streak} onOpenSettings={() => setShowGlobalSettings(true)} />}
         {view === 'pantry' && <PantryView ingredients={ingredients} setIngredients={updatePantry} onAlert={setAlertMessage} />}
         {view === 'shopping' && <ShoppingView list={shoppingList} setList={updateList} onAlert={setAlertMessage} />}
         {view === 'history' && <HistoryView history={history} onDeleteAll={handleClearHistory} onDeleteRecipe={handleDeleteRecipe} onViewRecipe={(r: Recipe) => { setSelectedRecipe(r); localStorage.setItem('platoplan_selected_recipe', JSON.stringify(r)); navigateTo('recipe-detail'); }} />}
-        {view === 'planner' && (
-          <PlannerView 
-            plan={plan} 
-            onReset={() => { setPlan(null); localStorage.removeItem('platoplan_current_plan'); }} 
-            loading={loading} 
-            loadingStartTime={loadingStartTime} 
-            onGenerate={generate} 
-            planType={planType} 
-            setPlanType={setPlanType} 
-            batchConfig={batchConfig} 
-            setBatchConfig={setBatchConfig} 
-            mode={mode} 
-            setMode={setMode} 
-            profile={profile} 
-            setProfile={saveProfileCloud} 
-            onLogout={handleLogout} 
-            onViewRecipe={(r: Recipe) => { setSelectedRecipe(r); localStorage.setItem('platoplan_selected_recipe', JSON.stringify(r)); navigateTo('recipe-detail'); }} 
-            onAddMissingToShoppingList={handleAddMissingToShoppingList} 
-            onAlert={setAlertMessage} 
-            onOpenSettings={() => setShowGlobalSettings(true)} 
-          />
-        )}
+        {view === 'planner' && <PlannerView plan={plan} onReset={() => { setPlan(null); localStorage.removeItem('platoplan_current_plan'); }} loading={loading} loadingStartTime={loadingStartTime} onGenerate={generate} planType={planType} setPlanType={setPlanType} batchConfig={batchConfig} setBatchConfig={setBatchConfig} mode={mode} setMode={setMode} profile={profile} onViewRecipe={(r: Recipe) => { setSelectedRecipe(r); localStorage.setItem('platoplan_selected_recipe', JSON.stringify(r)); navigateTo('recipe-detail'); }} onAddMissingToShoppingList={handleAddMissingToShoppingList} onAlert={setAlertMessage} onOpenSettings={() => setShowGlobalSettings(true)} />}
         
-        {/* 🚀 BUG DE PANTALLA BLANCA SOLUCIONADO AQUÍ: */}
         {view === 'recipe-detail' && (
           <RecipeDetail 
             recipe={selectedRecipe as Recipe} 
@@ -1764,7 +1930,6 @@ export default function App() {
 
       {showConfirm && selectedRecipe && <ConsumptionModal recipe={selectedRecipe} ingredients={ingredients} onConfirm={handleCookDone} onClose={() => setShowConfirm(false)} />}
 
-      {/* 🚀 BARRA INFERIOR 100% OPACA Y SÓLIDA PARA EVITAR TRANSPARENCIAS */}
       {view !== 'recipe-detail' && (
         <div className="bg-[#FDFBF7] border-t border-stone-200 px-4 py-3 flex justify-between items-center z-[50] fixed bottom-0 left-0 right-0 max-w-md mx-auto shadow-[0_-10px_30px_rgba(0,0,0,0.05)]" style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}>
           <button onClick={() => navigateTo('dashboard')} className={`flex flex-col items-center gap-1.5 transition-all duration-300 active:scale-90 ${view === 'dashboard' ? 'text-[#5CB82C] transform -translate-y-1' : 'text-stone-400 hover:text-stone-600'}`}><TrendingUp size={26} strokeWidth={view === 'dashboard' ? 3 : 2.5}/><span className="text-[10px] font-black uppercase tracking-wider">Panel</span></button>
