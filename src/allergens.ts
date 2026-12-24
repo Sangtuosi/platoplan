@@ -3,7 +3,7 @@
 
 interface RecipeLike { title?: unknown; ingredients?: unknown; steps?: unknown; }
 type DayLike = { breakfast?: RecipeLike; lunch?: RecipeLike; dinner?: RecipeLike };
-interface PlanLike extends DayLike { breakfast_alt?: RecipeLike; lunch_alt?: RecipeLike; dinner_alt?: RecipeLike; days?: DayLike[]; shopping_list?: unknown; }
+interface PlanLike extends DayLike { breakfast_alt?: RecipeLike; lunch_alt?: RecipeLike; dinner_alt?: RecipeLike; days?: DayLike[]; shopping_list?: unknown; batch_masterclass?: { step_by_step?: unknown }; }
 interface Rule { name: string; words: string[]; safe?: RegExp; } // safe: expresiones que no cuentan como ese alimento
 
 const PLANT_BASED = /\b(vegan[oa]s?|vegetal(es)?|vegetarian[oa]s?)\b/;
@@ -76,11 +76,14 @@ const foundWords = (text: string, check: Check): string[] => {
   return check.words.filter(word => hasWord(clean.replace(new RegExp(`${NEGATED}${word}(s|es)?\\b`, 'g'), ' '), word));
 };
 
-/** Devuelve cada alergia o dieta que el menú no respeta, con los alimentos que lo provocan. */
-export const findConflicts = (plan: PlanLike, allergies: string[], diet: string): { name: string; foods: string[] }[] => {
+/** Devuelve cada alergia o dieta que el menú no respeta, con los alimentos que lo provocan. `unwanted`: lo descartado solo para este menú, palabra por palabra. */
+export const findConflicts = (plan: PlanLike, allergies: string[], diet: string, unwanted: string[] = []): { name: string; foods: string[] }[] => {
   const recipes = [plan.breakfast, plan.breakfast_alt, plan.lunch, plan.lunch_alt, plan.dinner, plan.dinner_alt, ...(Array.isArray(plan.days) ? plan.days : []).flatMap(d => [d?.breakfast, d?.lunch, d?.dinner])].filter((r): r is RecipeLike => !!r);
   const shopping = asList(plan.shopping_list);
-  return checksFor(allergies, diet).map(check => {
+  const session = plan.batch_masterclass?.step_by_step;
+  if (session) recipes.push({ ingredients: recipes.flatMap(r => asList(r.ingredients)), steps: Array.isArray(session) ? session : [session] });
+  const checks: Check[] = [...checksFor(allergies, diet), ...unwanted.map(food => normalize(food).trim()).filter(Boolean).map(food => ({ name: 'descartado hoy', words: [food.includes(' ') ? food : singular(food)] }))];
+  return checks.map(check => {
     const texts = [...shopping];
     recipes.forEach(recipe => {
       const ingredients = asList(recipe.ingredients);
