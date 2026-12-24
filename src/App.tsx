@@ -211,13 +211,18 @@ const CHEF_ERRORS: Record<string, string> = {
   sesion: "Tu sesión ha caducado. Sal de tu cuenta y vuelve a entrar. 🔑",
   limite: "El Chef ha llegado a su límite de peticiones. Espera un rato y prueba otra vez. ⏳",
   falta_clave: "El Chef todavía no está conectado: falta la clave de Gemini en el servidor. 🔌",
+  ocupado: "El servicio de inteligencia artificial de Google está saturado ahora mismo. No es cosa tuya: espera un minuto y prueba otra vez. ⏳",
+  incompleto: "El Chef ha contestado con un menú a medias, dos veces. Prueba otra vez o pide menos días o comidas. 📝",
+  no_disponible: "El Chef no responde ahora mismo. Prueba otra vez en un minuto. 🔌",
+  sin_conexion: "No hay conexión con el Chef. Mira tu internet y prueba otra vez. 📶",
   clave_rechazada: "El Chef no puede entrar en la cocina: Google rechaza la clave de Gemini. 🔌",
 };
-const CHEF_ERROR_DEFAULT = "Vaya, el Chef ha tenido un despiste. Inténtalo de nuevo. 👨‍🍳";
+const CHEF_ERROR_DEFAULT = "No se ha podido hacer el menú por un fallo de la app. Inténtalo de nuevo. 👨‍🍳";
 
 class ChefError extends Error {
   code: string;
-  constructor(code: string, status?: number) { super(`Error del Chef (${status || ''} ${code})`); this.code = code; }
+  detail: string;
+  constructor(code: string, detail = '') { super(`Error del Chef (${code} ${detail})`); this.code = code; this.detail = detail; }
 }
 
 const askChef = async (prompt: string, options: { file?: { data: string; mimeType: string }; json?: boolean } = {}): Promise<string> => {
@@ -227,12 +232,33 @@ const askChef = async (prompt: string, options: { file?: { data: string; mimeTyp
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
     body: JSON.stringify({ prompt, ...options })
-  });
-  if (!response.ok) throw new ChefError((await response.json().catch(() => null))?.code || 'no_disponible', response.status);
+  }).catch(() => { throw new ChefError('sin_conexion'); });
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null);
+    throw new ChefError(problem?.code || 'no_disponible', problem?.detail || String(response.status));
+  }
   return (await response.json()).text;
 };
 
 const parseChefJson = (text: string) => JSON.parse(text.replace(/```json/g, '').replace(/```/g, '').trim());
+
+const hasMeals = (value: any): boolean => !!value && typeof value === 'object' && MEALS.some(m => value[m.id]);
+
+// El Chef a veces envuelve el menú en una lista o en otro objeto: {"menu": {...}} o [{...}]
+const unwrapPlan = (raw: any): MealPlan | null => {
+  const isPlan = (value: any) => hasMeals(value) || (Array.isArray(value?.days) && value.days.some(hasMeals));
+  if (Array.isArray(raw)) return raw.length === 1 && isPlan(raw[0]) ? raw[0] : raw.some(hasMeals) ? { type: 'batch', days: raw } as MealPlan : raw.find(isPlan) || null;
+  if (isPlan(raw)) return raw;
+  return Object.values(raw || {}).find(isPlan) as MealPlan || null;
+};
+
+const askForPlan = async (prompt: string): Promise<MealPlan> => {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const plan = unwrapPlan(parseChefJson(await askChef(prompt, { json: true })));
+    if (plan) return plan;
+  }
+  throw new ChefError('incompleto', 'recetas');
+};
 
 const readAsBase64 = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
   const reader = new FileReader();
@@ -368,13 +394,13 @@ ${modeInstructions}${breakfastInstruction}`;
     const fullPrompt = basePrompt + "\n" + jsonSchema;
 
     // Si el Chef se salta una alergia o la dieta, se le corrige una vez; si insiste, decide la persona
-    let parsed: MealPlan = parseChefJson(await askChef(fullPrompt, { json: true }));
+    let parsed: MealPlan = await askForPlan(fullPrompt);
     const describe = (plan: MealPlan) => describeConflicts(plan, safeAllergies, profile.style, unwanted);
     const missingDays = (plan: MealPlan) => planType === 'batch' && (Array.isArray(plan.days) ? plan.days.length : 0) < batchConfig.days;
     let forbidden = describe(parsed);
     if (forbidden.length > 0 || missingDays(parsed)) {
       const problems = [forbidden && `incluía algo prohibido: ${forbidden}. No lo uses ni lo nombres en ingredientes, pasos, títulos ni lista de la compra`, missingDays(parsed) && `no tenía los ${batchConfig.days} días pedidos`].filter(Boolean).join('; y ');
-      parsed = parseChefJson(await askChef(`${fullPrompt}\n\nCORRECCIÓN OBLIGATORIA: tu propuesta anterior ${problems}. Repite el menú completo.`, { json: true }));
+      parsed = await askForPlan(`${fullPrompt}\n\nCORRECCIÓN OBLIGATORIA: tu propuesta anterior ${problems}. Repite el menú completo.`);
       forbidden = describe(parsed);
       if (forbidden.length > 0) {
         if (POSTHOG_KEY) posthog.capture('plan_rejected_unsafe');
@@ -389,13 +415,14 @@ ${modeInstructions}${breakfastInstruction}`;
     if (Array.isArray(parsed.days)) parsed.days = parsed.days.slice(0, planType === 'batch' ? batchConfig.days : undefined).map((day, i) => ({ ...day, day: i + 1 }));
     if (Array.isArray(parsed.days)) parsed.days.forEach(tidy);
     if (planType === 'batch') parsed.askedDays = batchConfig.days;
-    if (![parsed, ...(Array.isArray(parsed.days) ? parsed.days : [])].some(day => MEALS.some(m => day[m.id]))) throw new Error('Menú sin recetas');
+    if (![parsed, ...(Array.isArray(parsed.days) ? parsed.days : [])].some(day => MEALS.some(m => day[m.id]))) throw new ChefError('incompleto', 'comidas');
     if (POSTHOG_KEY) posthog.capture('plan_generated', { mode, planType, meals: batchConfig.meals, days: batchConfig.days, has_craving: !!craving, has_diet: !!profile.dietContext });
     return forbidden ? { unsafe: forbidden, plan: parsed } : parsed;
   } catch (error: any) {
     console.error("Error silencioso del motor:", error);
     if (POSTHOG_KEY) posthog.capture('plan_generation_error', { error: error.message });
-    return { chefError: (error instanceof ChefError && CHEF_ERRORS[error.code]) || CHEF_ERROR_DEFAULT };
+    const detail = error instanceof ChefError ? error.detail : String(error?.message || '').slice(0, 80);
+    return { chefError: ((error instanceof ChefError && CHEF_ERRORS[error.code]) || CHEF_ERROR_DEFAULT) + (detail ? ` (Código: ${detail})` : '') };
   }
 };
 
