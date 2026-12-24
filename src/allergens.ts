@@ -66,27 +66,34 @@ const checksFor = (allergies: string[], diet: string): Check[] => {
 
 const asList = (value: unknown): string[] => (Array.isArray(value) ? value : value ? [value] : []).map(normalize);
 
-const breaks = (text: string, check: Check) => {
-  if (check.marker?.test(text)) return false;
+// "Sin cacahuete" o "que no contenga trazas de cacahuete" avisan de la alergia: no son un ingrediente.
+const NEGATED = "\\b(sin|ni|libres? de|no (contiene|contienen|contenga|contengan|lleva|llevan|lleve|lleven))( trazas de)? ";
+
+const foundWords = (text: string, check: Check): string[] => {
+  if (check.marker?.test(text)) return [];
   const clean = check.safe ? text.replace(check.safe, ' ') : text;
-  return check.words.some(word => hasWord(clean, word));
+  return check.words.filter(word => hasWord(clean.replace(new RegExp(`${NEGATED}${word}(s|es)?\\b`, 'g'), ' '), word));
+};
+
+/** Devuelve cada alergia o dieta que el menú no respeta, con los alimentos que lo provocan. */
+export const findConflicts = (plan: PlanLike, allergies: string[], diet: string): { name: string; foods: string[] }[] => {
+  const recipes = [plan.breakfast, plan.breakfast_alt, plan.lunch, plan.lunch_alt, plan.dinner, plan.dinner_alt, ...(Array.isArray(plan.days) ? plan.days : []).flatMap(d => [d?.breakfast, d?.lunch, d?.dinner])].filter((r): r is RecipeLike => !!r);
+  const shopping = asList(plan.shopping_list);
+  return checksFor(allergies, diet).map(check => {
+    const texts = [...shopping];
+    recipes.forEach(recipe => {
+      const ingredients = asList(recipe.ingredients);
+      texts.push(...ingredients);
+      // Si usa una versión apta ("pan sin gluten"), los pasos dirán solo "pan": no es un error.
+      const usesSafeVersion = ingredients.some(text => check.marker?.test(text) || (check.safe && text.search(check.safe) >= 0));
+      if (!usesSafeVersion) texts.push(normalize(recipe.title ?? ''), ...asList(recipe.steps));
+    });
+    return { name: check.name, foods: [...new Set(texts.flatMap(text => foundWords(text, check)))] };
+  }).filter(conflict => conflict.foods.length > 0);
 };
 
 /** Devuelve los nombres de las alergias o dietas que el menú no respeta. */
-export const findForbidden = (plan: PlanLike, allergies: string[], diet: string): string[] => {
-  const recipes = [plan.breakfast, plan.breakfast_alt, plan.lunch, plan.lunch_alt, plan.dinner, plan.dinner_alt, ...(Array.isArray(plan.days) ? plan.days : []).flatMap(d => [d?.breakfast, d?.lunch, d?.dinner])].filter((r): r is RecipeLike => !!r);
-  const shopping = asList(plan.shopping_list);
-  return checksFor(allergies, diet).filter(check =>
-    shopping.some(text => breaks(text, check)) ||
-    recipes.some(recipe => {
-      const ingredients = asList(recipe.ingredients);
-      if (ingredients.some(text => breaks(text, check))) return true;
-      // Si usa una versión apta ("pan sin gluten"), los pasos dirán solo "pan": no es un error.
-      const usesSafeVersion = ingredients.some(text => check.marker?.test(text) || (check.safe && text.search(check.safe) >= 0));
-      return !usesSafeVersion && [normalize(recipe.title ?? ''), ...asList(recipe.steps)].some(text => breaks(text, check));
-    })
-  ).map(check => check.name);
-};
+export const findForbidden = (plan: PlanLike, allergies: string[], diet: string): string[] => findConflicts(plan, allergies, diet).map(c => c.name);
 
 export const isForbiddenFood = (food: string, allergies: string[], diet: string) => findForbidden({ shopping_list: [food] }, allergies, diet);
 
