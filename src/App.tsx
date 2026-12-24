@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createClient, type User as SupabaseUser } from '@supabase/supabase-js';
 import posthog from 'posthog-js';
 import OneSignal from 'react-onesignal';
@@ -11,6 +11,7 @@ import {
   ChevronLeft, ThermometerSnowflake, Settings2, X, Loader2, User, AlertCircle, Bell, Camera, Heart, XOctagon, Crown, Video, FileText, Bookmark
 } from 'lucide-react';
 import { APP_NAME, SUPPORT_EMAIL } from './brand';
+import { estimateExpiry, expiryLabel, isExpired, withCurrentStatus, type ExpiryStatus } from './expiry';
 import { ALLERGENS, findForbidden, isForbiddenFood, labelledAllergies, needsLabelCheck } from './allergens';
 
 // --- 1. CONFIGURACIÓN DE SERVIDORES Y PRODUCCIÓN ---
@@ -128,10 +129,9 @@ const getSafeString = (val: any): string => {
 };
 
 // --- 3. TIPOS E INTERFACES ESTRICTAS ---
-type ExpiryStatus = 'fresh' | 'soon' | 'urgent';
 type IngredientCat = 'veg' | 'protein' | 'dairy' | 'pantry';
 
-interface Ingredient { id: string; name: string; quantity: string; expiryStatus: ExpiryStatus; category: IngredientCat; }
+interface Ingredient { id: string; name: string; quantity: string; expiryStatus: ExpiryStatus; expiresOn?: string; expiresEstimated?: boolean; category: IngredientCat; }
 interface Recipe { id?: string; title: string; description: string; health_benefit?: string; time: string; calories: number; ingredients: any[]; steps: any[]; priceEstimate: number; wasteValue: number; date?: string; }
 interface BatchMasterclass { intro: string; storage_tips: string[]; step_by_step: { phase: string; tasks: string[] }[]; }
 interface MealPlan { type: 'daily' | 'batch'; lunch?: Recipe; lunch_alt?: Recipe; dinner?: Recipe; dinner_alt?: Recipe; days?: { day: number; lunch: Recipe; dinner: Recipe }[]; batch_masterclass?: BatchMasterclass; shopping_list?: string[]; }
@@ -271,6 +271,7 @@ const generateRealPlan = async (
   craving: string
 ): Promise<MealPlan | 'unsafe' | { chefError: string }> => {
   try {
+    ingredients = ingredients.filter(i => !isExpired(i));
     const urgentIngs = ingredients.filter(i => i.expiryStatus === 'urgent').map(i => i.name).join(", ");
     const availableIngs = ingredients.map(i => i.name).join(", ");
     const context = mode === 'aprovechamiento' ? `CRÍTICO (caduca ya): ${urgentIngs}. OTROS: ${availableIngs}.` : `USAR: ${availableIngs}.`;
@@ -758,8 +759,8 @@ const OnboardingView = ({ profile, onComplete }: OnboardingProps) => {
   );
 };
 
-interface DashboardProps { savings: number; wasteSaved: number; totalItems: number; profileName: string; urgentCount: number; onViewPantry: () => void; streak: number; onOpenSettings: () => void; }
-const DashboardView = ({ savings, wasteSaved, totalItems, urgentCount, onViewPantry, streak, onOpenSettings }: DashboardProps) => {
+interface DashboardProps { savings: number; wasteSaved: number; totalItems: number; profileName: string; urgentFoods: Ingredient[]; onViewPantry: () => void; streak: number; onOpenSettings: () => void; }
+const DashboardView = ({ savings, wasteSaved, totalItems, urgentFoods, onViewPantry, streak, onOpenSettings }: DashboardProps) => {
   const level = useMemo(() => {
     if (savings < 30) return { name: "Pinche Aprendiz", icon: "🌱", color: "text-stone-500", next: 30 };
     if (savings < 100) return { name: "Chef con Arte", icon: "👨‍🍳", color: "text-teal-500", next: 100 };
@@ -792,15 +793,18 @@ const DashboardView = ({ savings, wasteSaved, totalItems, urgentCount, onViewPan
     <div className="p-6 pt-10 pb-32 animate-in fade-in duration-500 bg-[#FDFBF7] min-h-full">
       <CustomStyles/>
       
-      {urgentCount > 0 && (
+      {urgentFoods.length > 0 && (
         <div 
           onClick={onViewPantry}
-          className="bg-gradient-to-r from-rose-500 to-rose-400 text-white p-5 rounded-[1.5rem] mb-6 shadow-[0_10px_30px_rgba(244,63,94,0.3)] flex items-center gap-4 cursor-pointer active:scale-95 transition-all hover:-translate-y-1 animate-in slide-in-from-top-4 duration-500"
+          className="bg-gradient-to-r from-rose-700 to-rose-600 text-white p-5 rounded-[1.5rem] mb-6 shadow-[0_10px_30px_rgba(244,63,94,0.3)] flex items-center gap-4 cursor-pointer active:scale-95 transition-all hover:-translate-y-1 animate-in slide-in-from-top-4 duration-500"
         >
           <AlertCircle size={32} className="animate-pulse flex-shrink-0 text-white/90" />
           <div>
             <p className="font-black text-lg leading-tight mb-0.5">¡Alarma en la nevera! 🚨</p>
-            <p className="text-sm font-medium text-rose-50">Tienes {urgentCount} ingrediente(s) a punto de caducar. ¡Sálvalos ya!</p>
+            <ul className="text-sm font-medium text-white">
+              {urgentFoods.slice(0, 3).map(f => <li key={f.id}><span className="font-bold">{f.name}</span>{f.expiresOn && `: ${expiryLabel(f).toLowerCase()}`}</li>)}
+              {urgentFoods.length > 3 && <li>y {urgentFoods.length - 3} más</li>}
+            </ul>
           </div>
         </div>
       )}
@@ -871,17 +875,14 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
   
   const add = (n: string, cat: IngredientCat = 'pantry') => {
     if (!n.trim()) return;
-    setIngredients([{ id: Date.now().toString(), name: n, quantity: '1', expiryStatus: 'fresh', category: cat }, ...ingredients]);
+    setIngredients([{ id: crypto.randomUUID(), name: n.trim(), quantity: '1', expiryStatus: 'fresh', category: cat, ...estimateExpiry(n, cat) }, ...ingredients]);
     setName('');
   };
 
-  const toggleStatus = (id: string) => {
-    setIngredients(ingredients.map((i: any) => {
-      if (i.id !== id) return i;
-      const next: Record<ExpiryStatus, ExpiryStatus> = { 'fresh': 'soon', 'soon': 'urgent', 'urgent': 'fresh' };
-      return { ...i, expiryStatus: next[i.expiryStatus as ExpiryStatus] };
-    }));
-  };
+  const [editingId, setEditingId] = useState('');
+  const setExpiry = (id: string, expiresOn: string) => setIngredients(ingredients.map(i => i.id === id
+    ? withCurrentStatus({ ...i, expiresOn: expiresOn || undefined, expiresEstimated: false, expiryStatus: 'fresh' as ExpiryStatus }) : i));
+  const byDate = useMemo(() => [...ingredients].sort((a, b) => (a.expiresOn || (a.expiryStatus === 'fresh' ? '9999' : '0000')).localeCompare(b.expiresOn || (b.expiryStatus === 'fresh' ? '9999' : '0000'))), [ingredients]);
 
   const handleCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -893,11 +894,12 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
     const items = await scanIngredientsFromImage(file);
       if (items && items.length > 0) {
          const newIngs = items.map(item => ({
-           id: Date.now().toString() + Math.random().toString(),
+           id: crypto.randomUUID(),
            name: item.name,
            quantity: '1',
            expiryStatus: 'fresh' as ExpiryStatus,
-           category: (item.category || 'pantry') as IngredientCat
+           category: (item.category || 'pantry') as IngredientCat,
+           ...estimateExpiry(item.name || '', item.category || 'pantry')
          }));
          setIngredients([...newIngs, ...ingredients]);
          onAlert(`¡Magia visual! He añadido ${items.length} ingredientes a tu nevera. 🪄`);
@@ -945,7 +947,7 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
         <input 
           value={name} 
           onChange={e => setName(e.target.value)} 
-          className="flex-1 p-4 rounded-[1.2rem] border-2 border-white bg-white shadow-[0_5px_15px_rgba(0,0,0,0.03)] outline-none font-bold text-stone-700 focus:border-teal-400 transition-all" 
+          className="flex-1 min-w-0 p-4 rounded-[1.2rem] border-2 border-white bg-white shadow-[0_5px_15px_rgba(0,0,0,0.03)] outline-none font-bold text-stone-700 focus:border-teal-400 transition-all" 
           placeholder="O escríbelo aquí a mano..." 
           onKeyDown={e => e.key === 'Enter' && add(name)} 
         />
@@ -954,11 +956,11 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
         </button>
       </div>
       
-      {ingredients.length > 0 && (
+      {ingredients.some(i => i.expiresEstimated) && (
          <div className="mb-6 bg-amber-50/50 p-3 rounded-[1.2rem] border border-amber-100 flex items-start gap-3">
            <div className="mt-0.5">💡</div>
            <p className="text-xs text-stone-500 font-medium leading-relaxed">
-             <b>Toque secreto:</b> Pulsa en los botones de "FRESQUÍSIMO" para avisarme si algo está a punto de caducar 🆘.
+             Las fechas con "aprox." son una estimación. <b>Tócalas para poner la del envase</b>, que es la que manda.
            </p>
          </div>
       )}
@@ -971,20 +973,26 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
           </div>
         )}
 
-        {ingredients.map((i: any, index: number) => (
-          <div key={i.id} className="bg-white p-4 rounded-[1.5rem] border border-stone-100 flex justify-between items-center shadow-sm hover:shadow-md transition-all animate-fade-slide group" style={{ animationDelay: `${index * 40}ms` }}>
-            <div className="flex items-center gap-4">
-              <div className={`w-3 h-3 rounded-full shadow-sm ring-4 ${i.expiryStatus === 'urgent' ? 'bg-rose-400 ring-rose-100 animate-pulse' : i.expiryStatus === 'soon' ? 'bg-amber-400 ring-amber-100' : 'bg-teal-400 ring-teal-100'}`}></div>
-              <span className="font-bold capitalize text-stone-800 text-[17px]">{i.name}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button onClick={() => toggleStatus(i.id)} className={`text-[11px] font-black px-3 py-2 rounded-xl uppercase tracking-widest active:scale-95 ${i.expiryStatus === 'urgent' ? 'bg-rose-50 text-rose-600' : i.expiryStatus === 'soon' ? 'bg-amber-50 text-amber-600' : 'bg-teal-50 text-teal-600'}`}>
-                {i.expiryStatus === 'urgent' ? '¡SÁLVAME! 🆘' : i.expiryStatus === 'soon' ? 'PRONTITO ⏰' : 'FRESQUÍSIMO ✨'}
-              </button>
-              <button onClick={() => setIngredients(ingredients.filter((x: any) => x.id !== i.id))} className="text-stone-300 hover:text-rose-500 p-2 bg-stone-50 rounded-xl active:scale-90">
+        {byDate.map((i, index) => (
+          <div key={i.id} className="bg-white p-4 rounded-[1.5rem] border border-stone-100 shadow-sm hover:shadow-md transition-all animate-fade-slide group" style={{ animationDelay: `${index * 40}ms` }}>
+            <div className="flex justify-between items-center gap-3">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className={`w-3 h-3 shrink-0 rounded-full shadow-sm ring-4 ${i.expiryStatus === 'urgent' ? 'bg-rose-400 ring-rose-100' : i.expiryStatus === 'soon' ? 'bg-amber-400 ring-amber-100' : 'bg-teal-400 ring-teal-100'}`}></div>
+                <div className="min-w-0">
+                  <p className="font-bold first-letter:uppercase text-stone-800 text-[17px] break-words">{i.name}</p>
+                  <button onClick={() => setEditingId(editingId === i.id ? '' : i.id)} aria-expanded={editingId === i.id} className={`text-xs font-bold underline underline-offset-2 py-1 ${i.expiryStatus === 'urgent' ? 'text-rose-700' : i.expiryStatus === 'soon' ? 'text-amber-800' : 'text-stone-500'}`}>{expiryLabel(i)}</button>
+                </div>
+              </div>
+              <button aria-label={`Quitar ${i.name}`} onClick={() => setIngredients(ingredients.filter(x => x.id !== i.id))} className="shrink-0 text-stone-500 hover:text-rose-500 p-2 bg-stone-50 rounded-xl active:scale-90">
                 <Trash2 size={18}/>
               </button>
             </div>
+            {editingId === i.id && (
+              <label className="flex items-center gap-3 mt-3 pt-3 border-t border-stone-100 text-sm font-bold text-stone-600">
+                Caduca el
+                <input type="date" value={i.expiresOn || ''} onChange={e => setExpiry(i.id, e.target.value)} className="flex-1 min-w-0 p-3 rounded-xl border border-stone-200 bg-white"/>
+              </label>
+            )}
           </div>
         ))}
       </div>
@@ -992,13 +1000,55 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
   );
 };
 
-interface ShoppingProps { list: ShoppingItem[]; allergies: string[]; diet: string; setList: (l: ShoppingItem[]) => void; onAlert: (m: string) => void; }
-const ShoppingView = ({ list, allergies, diet, setList, onAlert }: ShoppingProps) => {
+interface Household { id: string; code: string; members: number; }
+
+const SharedList = ({ household, onChange }: { household: Household | null; onChange: (action: 'crear' | 'unirse' | 'salir', code?: string) => Promise<void>; }) => {
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const run = async (action: 'crear' | 'unirse' | 'salir') => { setBusy(true); await onChange(action, code); setBusy(false); setLeaving(false); setCode(''); };
+  const invite = () => {
+    const text = `Únete a nuestra lista de la compra en ${APP_NAME}: ${window.location.origin}\nEntra en Compra, pulsa "Compartir lista" y escribe este código: ${household?.code}`;
+    if (navigator.share) navigator.share({ text }).catch(() => {}); else navigator.clipboard?.writeText(text);
+  };
+  return (
+    <section className="mb-6 bg-white border border-stone-100 rounded-[1.5rem] shadow-sm">
+      <button onClick={() => setOpen(!open)} aria-expanded={open} className="w-full p-4 flex items-center gap-3 text-left font-bold text-stone-700">
+        <User size={20} className="text-teal-600 shrink-0"/>
+        <span className="flex-1">{household ? (household.members > 1 ? `Lista compartida entre ${household.members}` : 'Lista compartida: falta invitar') : 'Compartir lista'}</span>
+        <ChevronRight size={18} className={`text-stone-500 transition-transform ${open ? 'rotate-90' : ''}`}/>
+      </button>
+      {open && (household ? (
+        <div className="px-4 pb-4 space-y-3">
+          <p className="text-sm text-stone-600">Pasa este código a quien quieras que vea y cambie la lista:</p>
+          <p className="text-center text-xl font-black tracking-widest bg-stone-50 rounded-xl p-3 select-all">{household.code}</p>
+          <button onClick={invite} className="w-full py-3 bg-stone-900 text-white rounded-xl font-bold active:scale-95">Enviar invitación</button>
+          {leaving
+            ? <button disabled={busy} onClick={() => run('salir')} className="w-full py-3 bg-rose-700 text-white rounded-xl font-bold">Sí, dejar de compartir</button>
+            : <button onClick={() => setLeaving(true)} className="w-full py-2 text-rose-700 font-bold text-sm underline">Dejar de compartir</button>}
+        </div>
+      ) : (
+        <div className="px-4 pb-4 space-y-3">
+          <p className="text-sm text-stone-600">Ver y tachar la misma lista en varios móviles. Lo que ya tienes apuntado también se compartirá.</p>
+          <button disabled={busy} onClick={() => run('crear')} className="w-full py-3 bg-stone-900 text-white rounded-xl font-bold active:scale-95 disabled:opacity-50">Crear código para invitar</button>
+          <div className="flex gap-2">
+            <input value={code} onChange={e => setCode(e.target.value.toUpperCase())} aria-label="Código de invitación" placeholder="Tengo un código" className="flex-1 min-w-0 p-3 rounded-xl border border-stone-200 font-bold"/>
+            <button disabled={busy || !code.trim()} onClick={() => run('unirse')} className="px-5 bg-teal-700 text-white rounded-xl font-bold disabled:opacity-50">Unirme</button>
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+};
+
+interface ShoppingProps { sharing: React.ReactNode; list: ShoppingItem[]; allergies: string[]; diet: string; setList: (l: ShoppingItem[]) => void; onAlert: (m: string) => void; }
+const ShoppingView = ({ sharing, list, allergies, diet, setList, onAlert }: ShoppingProps) => {
   const [n, setN] = useState('');
   
   const add = () => { 
     if (n.trim()) { 
-      setList([{ id: Date.now().toString(), name: n, checked: false }, ...list]); 
+      setList([{ id: crypto.randomUUID(), name: n.trim(), checked: false }, ...list]); 
       setN(''); 
     } 
   };
@@ -1032,6 +1082,8 @@ const ShoppingView = ({ list, allergies, diet, setList, onAlert }: ShoppingProps
           </button>
         )}
       </div>
+
+      {sharing}
       
       <div className="flex gap-3 mb-8">
         <input 
@@ -1306,7 +1358,7 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
           
           <div className="pt-4 border-t border-stone-100 space-y-3">
             {!pushGranted ? (
-              <button onClick={requestNotifications} className="w-full py-4 bg-teal-50 text-teal-600 rounded-[1.2rem] font-bold text-sm flex justify-center items-center gap-2 active:scale-95"><Bell size={18}/> Avisadme de caducidades</button>
+              <button onClick={requestNotifications} className="w-full py-4 bg-teal-50 text-teal-600 rounded-[1.2rem] font-bold text-sm flex justify-center items-center gap-2 active:scale-95"><Bell size={18}/> Activar avisos en este móvil</button>
             ) : (
               <div className="w-full py-4 bg-stone-50 text-stone-500 rounded-[1.2rem] font-bold text-sm flex justify-center items-center gap-2 border border-stone-100"><CheckCircle2 size={18} className="text-teal-500"/> Avisos activos</div>
             )}
@@ -1672,6 +1724,19 @@ interface RecipeDetailProps { recipe: Recipe; dietContext?: string; allergies: s
 const RecipeDetail = ({ recipe, dietContext, allergies, diet, onBack, onCooked, onSave, isSaved, onAlert }: RecipeDetailProps) => {
   const [ingredientToSwap, setIngredientToSwap] = useState('');
 
+  // Mantiene la pantalla encendida mientras la receta está abierta
+  useEffect(() => {
+    let lock: WakeLockSentinel | null = null;
+    let closed = false;
+    const keepAwake = async () => {
+      if (document.visibilityState !== 'visible' || !('wakeLock' in navigator)) return;
+      try { const got = await navigator.wakeLock.request('screen'); if (closed) got.release(); else lock = got; } catch { /* batería baja o no permitido */ }
+    };
+    keepAwake();
+    document.addEventListener('visibilitychange', keepAwake);
+    return () => { closed = true; document.removeEventListener('visibilitychange', keepAwake); lock?.release().catch(() => {}); };
+  }, []);
+
   if (!recipe || !recipe.title) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-8 bg-[#FDFBF7] animate-in fade-in z-50 relative">
@@ -1841,7 +1906,9 @@ export default function App() {
   const [streak, setStreak] = useState(() => parseInt(localStorage.getItem('platoplan_streak') || '0'));
   const [lastCookDate, setLastCookDate] = useState(() => localStorage.getItem('platoplan_last_cook') || '');
 
-  const [ingredients, setIngredients] = useState<Ingredient[]>(() => { try { return JSON.parse(localStorage.getItem('platoplan_pantry') || '[]'); } catch (e) { return []; } });
+  const [storedIngredients, setIngredients] = useState<Ingredient[]>(() => { try { return JSON.parse(localStorage.getItem('platoplan_pantry') || '[]'); } catch (e) { return []; } });
+  const [today, setToday] = useState(() => new Date().toDateString());
+  const ingredients = useMemo(() => storedIngredients.map(i => withCurrentStatus(i)), [storedIngredients, today]);
   const [history, setHistory] = useState<Recipe[]>(() => { try { return JSON.parse(localStorage.getItem('platoplan_history') || '[]'); } catch (e) { return []; } });
   const [shoppingList, setShoppingList] = useState<ShoppingItem[]>(() => { try { return JSON.parse(localStorage.getItem('platoplan_list') || '[]'); } catch (e) { return []; } });
   const [selectedRecipe, setSelectedRecipe] = useState<Recipe | null>(() => { try { return JSON.parse(localStorage.getItem('platoplan_selected_recipe') || 'null'); } catch(e) { return null; } });
@@ -1904,7 +1971,7 @@ export default function App() {
       const { data: p } = await supabase.from('profiles').select('*').eq('id', uid).single();
       const { data: i } = await supabase.from('pantry').select('*').eq('user_id', uid);
       const { data: h } = await supabase.from('history').select('*').eq('user_id', uid);
-      const { data: l } = await supabase.from('shopping_list').select('*').eq('user_id', uid);
+      await refreshList(uid);
       
       if (p) {
         let safeAlg = Array.isArray(p.allergies) ? p.allergies : (typeof p.allergies === 'string' ? [p.allergies] : []);
@@ -1916,9 +1983,8 @@ export default function App() {
         await supabase.from('profiles').upsert({ id: uid, name: localP.name, style: localP.style, allergies: localP.allergies, people: localP.people, ages: localP.ages, robot: localP.robot });
       } else navigateTo('onboarding');
 
-      if (i && i.length > 0) setIngredients(i.map((x: any) => ({ ...x, expiryStatus: x.expiry_status })));
+      if (i && i.length > 0) setIngredients(i.map((x: any) => ({ id: x.id, name: x.name, quantity: x.quantity, category: x.category, expiryStatus: x.expiry_status, expiresOn: x.expires_on || undefined, expiresEstimated: !!x.expires_estimated })));
       if (h && h.length > 0) setHistory(h.map((x: any) => ({ ...x.recipe_data, date: x.date, id: x.recipe_data.id || Date.now().toString() })));
-      if (l && l.length > 0) setShoppingList(l);
       
       if (POSTHOG_KEY && typeof posthog !== 'undefined' && posthog.identify) posthog.identify(uid, { email: user?.email });
       if (isOneSignalInitialized && typeof OneSignal !== 'undefined') OneSignal.login(uid).catch(console.error);
@@ -1931,15 +1997,107 @@ export default function App() {
     if (user) await supabase.from('profiles').upsert({ id: user.id, name: p.name, style: p.style, allergies: p.allergies, people: p.people, ages: p.ages, robot: p.robot });
   }, [user]);
 
+  // Los cambios se guardan de uno en uno y en orden, para que un guardado lento no pise a otro más nuevo
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const enqueue = <T,>(job: () => Promise<T>) => {
+    const result = saveQueue.current.then(job);
+    saveQueue.current = result.catch(error => console.error('Guardado:', error));
+    return result;
+  };
+
+  const pantryRef = useRef(storedIngredients);
+  useEffect(() => { pantryRef.current = storedIngredients; }, [storedIngredients]);
+
   const updatePantry = useCallback(async (newIngs: Ingredient[]) => {
     setIngredients(newIngs); localStorage.setItem('platoplan_pantry', JSON.stringify(newIngs));
-    if (user) { await supabase.from('pantry').delete().eq('user_id', user.id); if (newIngs.length > 0) await supabase.from('pantry').insert(newIngs.map(x => ({ user_id: user.id, id: x.id, name: x.name, quantity: x.quantity, expiry_status: x.expiryStatus, category: x.category }))); }
+    const kept = new Set(newIngs.map(x => x.id));
+    const removed = pantryRef.current.map(x => x.id).filter(id => !kept.has(id));
+    pantryRef.current = newIngs;
+    if (!user) return;
+    await enqueue(async () => {
+      if (newIngs.length > 0) {
+        const basic = newIngs.map(x => ({ user_id: user.id, id: x.id, name: x.name, quantity: x.quantity, expiry_status: x.expiryStatus, category: x.category }));
+        let { error } = await supabase.from('pantry').upsert(newIngs.map((x, n) => ({ ...basic[n], expires_on: x.expiresOn || null, expires_estimated: !!x.expiresEstimated })));
+        // Si la base de datos aún no tiene las columnas de fecha, se guarda sin ellas
+        if (error?.code === 'PGRST204') ({ error } = await supabase.from('pantry').upsert(basic));
+        if (error) return console.error('Nevera:', error.message);
+      }
+      if (removed.length > 0) await supabase.from('pantry').delete().in('id', removed);
+    }).catch(() => {});
   }, [user]);
 
+  const [household, setHousehold] = useState<Household | null>(null);
+  const householdRef = useRef<Household | null>(null);
+  const listRef = useRef(shoppingList);
+
+  const showList = (list: ShoppingItem[]) => { listRef.current = list; setShoppingList(list); localStorage.setItem('platoplan_list', JSON.stringify(list)); };
+
+  const refreshList = useCallback((uid: string) => enqueue(async () => {
+    const { data: members, error: noSharing } = await supabase.from('household_members').select('household_id, households(code)');
+    // PGRST200 y PGRST205: la base de datos todavía no tiene listas compartidas. Con otro error se deja todo como estaba.
+    if (noSharing && !['PGRST200', 'PGRST205'].includes(noSharing.code)) return;
+    const mine: any = members?.[0];
+    const home: Household | null = mine ? { id: mine.household_id, code: (Array.isArray(mine.households) ? mine.households[0] : mine.households)?.code || '', members: members!.length } : null;
+    householdRef.current = home; setHousehold(home); setCanShare(!noSharing);
+    // Las reglas de la base de datos solo dejan ver lo propio y lo del hogar
+    const query = supabase.from('shopping_list').select('id, name, checked');
+    const { data } = await (home ? query : query.eq('user_id', uid));
+    if (data && (home || data.length > 0)) showList(data as ShoppingItem[]);
+  }).catch(() => {}), []);
+
+  const [canShare, setCanShare] = useState(false);
+
+  // Se guardan solo las diferencias: la lista puede ser de varias personas a la vez
   const updateList = useCallback(async (newList: ShoppingItem[]) => {
-    setShoppingList(newList); localStorage.setItem('platoplan_list', JSON.stringify(newList));
-    if (user) { await supabase.from('shopping_list').delete().eq('user_id', user.id); if (newList.length > 0) await supabase.from('shopping_list').insert(newList.map(x => ({ user_id: user.id, id: x.id, name: x.name, checked: x.checked }))); }
+    const before = new Map(listRef.current.map(x => [x.id, x]));
+    const after = new Set(newList.map(x => x.id));
+    const added = newList.filter(x => !before.has(x.id));
+    const changed = newList.filter(x => { const old = before.get(x.id); return old && (old.name !== x.name || old.checked !== x.checked); });
+    const removed = [...before.keys()].filter(id => !after.has(id));
+    showList(newList);
+    if (!user) return;
+    await enqueue(async () => {
+      const home = householdRef.current;
+      const results = await Promise.all([
+        added.length > 0 && supabase.from('shopping_list').insert(added.map(x => ({ user_id: user.id, id: x.id, name: x.name, checked: x.checked, ...(home ? { household_id: home.id } : {}) }))),
+        ...changed.map(x => supabase.from('shopping_list').update({ name: x.name, checked: x.checked }).eq('id', x.id)),
+        removed.length > 0 && supabase.from('shopping_list').delete().in('id', removed),
+      ]);
+      const failed = results.find(x => x && x.error);
+      if (failed) setAlertMessage("No se ha podido guardar la lista. Revisa tu conexión y prueba otra vez.");
+    }).catch(() => {});
   }, [user]);
+
+  // Lista del hogar: los cambios de los demás llegan solos, y también se mira al volver a la app
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      setToday(new Date().toDateString());
+      if (user && householdRef.current) refreshList(user.id);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [user, refreshList]);
+
+  useEffect(() => {
+    if (!user || !household?.id) return;
+    let timer = 0;
+    const channel = supabase.channel(`hogar-${household.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'shopping_list' }, () => { window.clearTimeout(timer); timer = window.setTimeout(() => refreshList(user.id), 400); })
+      .subscribe();
+    return () => { window.clearTimeout(timer); supabase.removeChannel(channel); };
+  }, [user?.id, household?.id, refreshList]);
+
+  const changeHousehold = async (action: 'crear' | 'unirse' | 'salir', code = '') => {
+    if (!user) return;
+    await saveQueue.current;
+    const { data, error } = action === 'crear' ? await supabase.rpc('crear_hogar') : action === 'unirse' ? await supabase.rpc('unirse_hogar', { codigo: code }) : await supabase.rpc('salir_hogar');
+    if (error) return setAlertMessage("No se ha podido cambiar la lista compartida. Prueba otra vez.");
+    if (action === 'unirse' && !data) return setAlertMessage("Ese código no existe o el grupo está lleno. Revísalo y prueba otra vez.");
+    await refreshList(user.id);
+    if (action === 'unirse') setAlertMessage("¡Listo! Ya compartís la lista de la compra. 🛒");
+    if (action === 'salir') setAlertMessage("Has salido. Conservas los productos que añadiste tú.");
+  };
 
   const handleSaveRecipe = async (recipeToSave: Recipe) => {
     const safeId = recipeToSave.id || Date.now().toString();
@@ -1976,7 +2134,7 @@ export default function App() {
 
   const generate = useCallback(async (cravingText: string = '', consentJustGiven = false) => {
     if (!hasHealthConsent && !consentJustGiven) return setConsentRequest(() => () => generate(cravingText, true));
-    if (ingredients.length === 0 && mode === 'aprovechamiento') return setAlertMessage("¡Tu nevera está vacía! Añade algo para hacer magia de aprovechamiento. 🧊");
+    if (mode === 'aprovechamiento' && !ingredients.some(i => !isExpired(i))) return setAlertMessage(ingredients.length === 0 ? "¡Tu nevera está vacía! Añade algo para hacer magia de aprovechamiento. 🧊" : "Todo lo de tu nevera ha pasado su fecha. Revísalo o cambia la fecha antes de cocinar. 🗓️");
     setLoading(true); setLoadingStartTime(Date.now()); 
     const data = await generateRealPlan(ingredients, profile, mode, planType, batchConfig, cravingText);
     if (data === 'unsafe') {
@@ -2048,8 +2206,8 @@ export default function App() {
                 updatedList[foundIndex] = { ...updatedList[foundIndex], name: `${existingItem.amount + newItem.amount} ${newItem.unit} ${newItem.originalName}`, checked: false };
             } else if (existingItem.amount === 0 && newItem.amount > 0) {
                  updatedList[foundIndex] = { ...updatedList[foundIndex], name: `${newItem.amount} ${newItem.unit} ${newItem.originalName}`, checked: false };
-            } else updatedList.unshift({ id: Date.now().toString() + Math.random().toString(), name: newItemStr, checked: false });
-        } else updatedList.unshift({ id: Date.now().toString() + Math.random().toString(), name: newItemStr, checked: false });
+            } else updatedList.unshift({ id: crypto.randomUUID(), name: newItemStr, checked: false });
+        } else updatedList.unshift({ id: crypto.randomUUID(), name: newItemStr, checked: false });
     });
     updateList(updatedList); setAlertMessage("¡Hecho! Añadido a tu carrito del súper. 🛒");
     if (plan) { const newPlan = { ...plan, shopping_list: [] }; setPlan(newPlan); localStorage.setItem('platoplan_current_plan', JSON.stringify(newPlan)); }
@@ -2085,7 +2243,7 @@ export default function App() {
   if (view === 'auth') return <><CustomAlert message={alertMessage} onClose={() => setAlertMessage('')} /><AuthView onAlert={setAlertMessage} /></>;
   if (view === 'onboarding') return <OnboardingView profile={profile} onComplete={(p, consent) => { saveProfileCloud(p); if (consent) setHealthConsent(true); navigateTo('dashboard'); }} />;
 
-  const urgentCount = ingredients.filter(i => i.expiryStatus === 'urgent').length;
+  const urgentFoods = ingredients.filter(i => i.expiryStatus === 'urgent').sort((a, b) => (a.expiresOn || '').localeCompare(b.expiresOn || ''));
 
   return (
     <div className="h-[100dvh] bg-[#FDFBF7] flex flex-col font-sans max-w-md mx-auto shadow-2xl relative overflow-hidden text-stone-800 selection:bg-teal-200">
@@ -2123,9 +2281,9 @@ export default function App() {
       )}
 
       <main className="flex-1 overflow-y-auto no-scrollbar pb-32 scroll-smooth">
-        {view === 'dashboard' && <DashboardView savings={savings} wasteSaved={wasteSaved} totalItems={ingredients.length} profileName={profile.name} urgentCount={urgentCount} onViewPantry={() => navigateTo('pantry')} streak={streak} onOpenSettings={() => setShowGlobalSettings(true)} />}
+        {view === 'dashboard' && <DashboardView savings={savings} wasteSaved={wasteSaved} totalItems={ingredients.length} profileName={profile.name} urgentFoods={urgentFoods} onViewPantry={() => navigateTo('pantry')} streak={streak} onOpenSettings={() => setShowGlobalSettings(true)} />}
         {view === 'pantry' && <PantryView ingredients={ingredients} setIngredients={updatePantry} onAlert={setAlertMessage} />}
-        {view === 'shopping' && <ShoppingView list={shoppingList} allergies={profile.allergies} diet={profile.style} setList={updateList} onAlert={setAlertMessage} />}
+        {view === 'shopping' && <ShoppingView sharing={canShare && <SharedList household={household} onChange={changeHousehold} />} list={shoppingList} allergies={profile.allergies} diet={profile.style} setList={updateList} onAlert={setAlertMessage} />}
         {view === 'history' && <HistoryView history={history} onDeleteAll={handleClearHistory} onDeleteRecipe={handleDeleteRecipe} onViewRecipe={(r: Recipe) => { setSelectedRecipe(r); localStorage.setItem('platoplan_selected_recipe', JSON.stringify(r)); navigateTo('recipe-detail'); }} />}
         {view === 'planner' && <PlannerView plan={plan} onReset={() => { setPlan(null); localStorage.removeItem('platoplan_current_plan'); }} loading={loading} loadingStartTime={loadingStartTime} onGenerate={generate} planType={planType} setPlanType={setPlanType} batchConfig={batchConfig} setBatchConfig={setBatchConfig} mode={mode} setMode={setMode} profile={profile} onViewRecipe={(r: Recipe) => { setSelectedRecipe(r); localStorage.setItem('platoplan_selected_recipe', JSON.stringify(r)); navigateTo('recipe-detail'); }} onAddMissingToShoppingList={handleAddMissingToShoppingList} onAlert={setAlertMessage} onOpenSettings={() => setShowGlobalSettings(true)} />}
         

@@ -15,7 +15,7 @@ const PAGES: Record<string, { title: string; body: ReactNode }> = {
       <ul className="list-disc pl-5 space-y-2">
         <li>Tu correo y tu contraseña (cifrada), para que entres en tu cuenta.</li>
         <li>Tu perfil: comensales, edades, tipo de dieta y alimentos que evitas.</li>
-        <li>Tu nevera, tu lista de la compra, tus recetas y tu ahorro estimado.</li>
+        <li>Tu nevera, tu lista de la compra, tus recetas y tu ahorro estimado. Si compartes la lista, las personas con tu código la ven y pueden cambiarla.</li>
         <li>Las fotos y los PDF que subes. Nosotros no los guardamos: se envían a Google para leerlos. El resumen de tu dieta se queda en tu dispositivo.</li>
         <li>Datos de uso de la app y, si aceptas los avisos, un identificador para enviártelos.</li>
       </ul>
