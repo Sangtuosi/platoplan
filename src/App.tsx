@@ -1,21 +1,19 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import { createClient, User as SupabaseUser } from '@supabase/supabase-js';
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { createClient, type User as SupabaseUser } from '@supabase/supabase-js';
 import posthog from 'posthog-js';
 import OneSignal from 'react-onesignal';
 import { 
   LayoutGrid, ChefHat, Plus, Trash2, 
   Sparkles, Clock, Flame, ArrowLeft, ShoppingBag, CheckCircle2, TrendingUp, 
   Save, Leaf, Scale, Check, BookOpen, 
-  Repeat, ShoppingCart, CalendarDays, ListChecks, ChevronRight, 
+  RefreshCw, ShoppingCart, CalendarDays, ListChecks, ChevronRight, 
   Utensils, PartyPopper, Star, Share2, Trash, Search, 
-  ChevronLeft, ThermometerSnowflake, Settings2, X, Loader2, User, AlertCircle, Bell, Camera, Heart, XOctagon, Crown, Video, Smartphone, FileText
+  ChevronLeft, ThermometerSnowflake, Settings2, X, Loader2, User, AlertCircle, Bell, Camera, Heart, XOctagon, Crown, Video, FileText, Bookmark
 } from 'lucide-react';
 
 // --- 1. CONFIGURACIÓN DE SERVIDORES Y PRODUCCIÓN ---
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || '';
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ''; 
-const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY || ''; 
 const POSTHOG_KEY = import.meta.env.VITE_POSTHOG_KEY || '';
 const ONESIGNAL_APP_ID = import.meta.env.VITE_ONESIGNAL_APP_ID || '';
 
@@ -136,20 +134,6 @@ interface BatchConfig { days: number; meals: ('lunch'|'dinner')[]; }
 type ViewState = 'auth' | 'onboarding' | 'dashboard' | 'pantry' | 'planner' | 'recipe-detail' | 'history' | 'shopping';
 
 // --- 4. CONSTANTES DE DATOS ---
-const STAPLES = [
-  { name: 'Huevos', cat: 'protein' as IngredientCat },
-  { name: 'Leche', cat: 'dairy' as IngredientCat },
-  { name: 'Tomate', cat: 'veg' as IngredientCat },
-  { name: 'Pollo', cat: 'protein' as IngredientCat },
-  { name: 'Arroz', cat: 'pantry' as IngredientCat },
-  { name: 'Pasta', cat: 'pantry' as IngredientCat },
-  { name: 'Cebolla', cat: 'veg' as IngredientCat },
-  { name: 'Ajo', cat: 'veg' as IngredientCat },
-  { name: 'Patata', cat: 'pantry' as IngredientCat },
-  { name: 'Atún', cat: 'pantry' as IngredientCat },
-  { name: 'Yogur', cat: 'dairy' as IngredientCat }
-];
-
 const DIET_OPTIONS = [
   { id: 'Clásica', desc: 'Sin restricciones' },
   { id: 'Baja en Carbos', desc: 'Pocos azúcares y harinas' },
@@ -181,63 +165,91 @@ const LOADING_MESSAGES = [
 
 // --- 5. LÓGICA DE IA CON FALLBACK Y ANTOJOS Y LECTOR DE PDF ---
 
-// 🚀 NUEVO: LECTOR DE PDF NUTRICIONAL
-const scanDietPDF = async (apiKey: string, base64File: string, mimeType: string): Promise<string> => {
+const MAX_FILE_BYTES = 3 * 1024 * 1024; // El servidor admite 4,5 MB y en base64 el archivo crece un tercio
+
+const askChef = async (prompt: string, options: { file?: { data: string; mimeType: string }; json?: boolean } = {}): Promise<string> => {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) throw new Error("Sesión caducada");
+  const response = await fetch('/api/gemini', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+    body: JSON.stringify({ prompt, ...options })
+  });
+  if (!response.ok) throw new Error(`Error del Chef (${response.status})`);
+  return (await response.json()).text;
+};
+
+const parseChefJson = (text: string) => JSON.parse(text.replace(/```json/g, '').replace(/```/g, '').trim());
+
+const readAsBase64 = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve((reader.result as string).split(',')[1]);
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(blob);
+});
+
+// Las fotos del móvil pesan demasiado para enviarlas enteras
+const shrinkPhoto = async (file: File): Promise<Blob> => {
   try {
-    const genAI = new GoogleGenerativeAI(apiKey);
-    // Usamos 1.5 flash porque soporta archivos complejos como PDF
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const small = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+    return small || file;
+  } catch (e) {
+    return file;
+  }
+};
+
+const scanDietPDF = async (file: File): Promise<string> => {
+  try {
     const prompt = `Eres un nutricionista clínico experto. Analiza este informe de dieta personalizado en PDF. 
     Tu objetivo es extraer un resumen EXTREMADAMENTE DETALLADO de las comidas de la semana y las calorías diarias exactas. 
     Este resumen será usado por otro Chef IA para preparar un Batch Cooking perfecto. 
     Devuelve un texto claro que indique: Calorías objetivo, macronutrientes, y una lista de los platos principales de la dieta.`;
-
-    const result = await model.generateContent([prompt, { inlineData: { data: base64File, mimeType } }]);
-    return result.response.text();
+    return await askChef(prompt, { file: { data: await readAsBase64(file), mimeType: 'application/pdf' } });
   } catch (error) {
     console.error("Error escaneando PDF de la Dieta:", error);
-    return "Error al analizar el PDF. Por favor, asegúrate de que el documento es legible.";
+    return "";
   }
 };
 
-const scanIngredientsFromImage = async (apiKey: string, base64Image: string, mimeType: string): Promise<any[]> => {
+const scanIngredientsFromImage = async (file: File): Promise<any[]> => {
   try {
-    const genAI = new GoogleGenerativeAI(apiKey);
     const prompt = `Eres una IA experta en nutrición. Extrae SOLO los ingredientes. Tradúcelos a ESPAÑOL ESTÁNDAR. Clasifícalos en "category": 'veg', 'protein', 'dairy', 'pantry'. Devuelve SOLO JSON: [ { "name": "Tomate", "category": "veg" } ]`;
-
-    let result;
-    try {
-      const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash", generationConfig: { responseMimeType: "application/json" } });
-      result = await model.generateContent([prompt, { inlineData: { data: base64Image, mimeType: mimeType } }]);
-    } catch (e) {
-      console.warn("⚠️ Servidor 2.5 saturado. Fallback a 1.5 en escáner...");
-      const backupModel = genAI.getGenerativeModel({ model: "gemini-1.5-flash", generationConfig: { responseMimeType: "application/json" } });
-      result = await backupModel.generateContent([prompt, { inlineData: { data: base64Image, mimeType: mimeType } }]);
-    }
-
-    let rawText = result.response.text();
-    rawText = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
-    return JSON.parse(rawText);
+    const photo = await shrinkPhoto(file);
+    return parseChefJson(await askChef(prompt, { file: { data: await readAsBase64(photo), mimeType: photo.type }, json: true }));
   } catch (error) {
     console.error("Error escaneando imagen:", error);
     return [];
   }
 };
 
+const calculateSubstitute = async (originalIngredient: string, newIngredient: string, dietContext?: string): Promise<string> => {
+  try {
+    const context = dietContext ? `Ten en cuenta esta dieta del usuario: ${dietContext}` : '';
+    return await askChef(`El usuario tiene una receta que pide: "${originalIngredient}". Quiere sustituirlo por: "${newIngredient}".
+    ${context}
+    Calcula qué cantidad de "${newIngredient}" necesita para acercarse lo máximo posible a los macronutrientes (sobre todo proteína y grasa) de "${originalIngredient}". Si hace falta compensar con otra cosa (ej: aceite), dilo.
+    Responde en español, en dos o tres frases claras y amigables, sin formato. Ejemplo: "Necesitas unos 230g de pollo y 1 cucharada de aceite para igualar los macros de tus 195g de ternera."`);
+  } catch (error) {
+    console.error("Error calculando el sustituto:", error);
+    return "";
+  }
+};
+
 const generateRealPlan = async (
-  apiKey: string,
   ingredients: Ingredient[],
   profile: UserProfile,
   mode: 'aprovechamiento' | 'chef',
   planType: 'daily' | 'batch',
   batchConfig: BatchConfig,
-  craving: string,
-  onAlert: (msg: string) => void
+  craving: string
 ): Promise<MealPlan | null> => {
   try {
-    if (!apiKey) throw new Error("Falta la API Key");
-    const genAI = new GoogleGenerativeAI(apiKey.trim());
-    
     const urgentIngs = ingredients.filter(i => i.expiryStatus === 'urgent').map(i => i.name).join(", ");
     const availableIngs = ingredients.map(i => i.name).join(", ");
     const context = mode === 'aprovechamiento' ? `CRÍTICO (caduca ya): ${urgentIngs}. OTROS: ${availableIngs}.` : `USAR: ${availableIngs}.`;
@@ -278,20 +290,7 @@ const generateRealPlan = async (
     const basePrompt = `Chef Experto. PERFIL: ${profile.style}. PAX: ${profile.people}. ODIOS: ${allergiesText}. INGREDIENTES: ${context}. ${taskPrompt} ${commonRules} ${cravingInstruction} ${dietInstruction} \nRecipe format: {"title":"","description":"","health_benefit":"","time":"","calories":0,"ingredients":[""],"steps":[""],"priceEstimate":0,"wasteValue":0}`;
     const fullPrompt = basePrompt + "\n" + jsonSchema;
 
-    let result;
-    try {
-      const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash", generationConfig: { responseMimeType: "application/json" } });
-      result = await model.generateContent(fullPrompt);
-    } catch (error: any) {
-      console.warn("⚠️ Servidor 2.5 saturado. Fallback a 1.5...");
-      const backupModel = genAI.getGenerativeModel({ model: "gemini-1.5-flash", generationConfig: { responseMimeType: "application/json" } });
-      result = await backupModel.generateContent(fullPrompt);
-    }
-    
-    let rawText = result.response.text();
-    rawText = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
-    
-    const parsed = JSON.parse(rawText);
+    const parsed = parseChefJson(await askChef(fullPrompt, { json: true }));
     if (POSTHOG_KEY) posthog.capture('plan_generated', { mode, planType, days: batchConfig.days, has_craving: !!craving, has_diet: !!profile.dietContext });
     return parsed;
   } catch (error: any) {
@@ -345,26 +344,7 @@ const CustomConfirm = ({ message, onConfirm, onCancel }: { message: string, onCo
 };
 
 // 🚀 MURO DE PAGO (PAYWALL) 
-const PaywallModal = ({ onClose, onWatchAd }: { onClose: () => void, onWatchAd: () => void }) => {
-  const [loadingAd, setLoadingAd] = useState(false);
-
-  const handleWatchAd = () => {
-    setLoadingAd(true);
-    setTimeout(() => { setLoadingAd(false); onWatchAd(); }, 3000);
-  };
-
-  if (loadingAd) {
-    return (
-      <div className="fixed inset-0 bg-stone-900/90 backdrop-blur-md flex items-center justify-center z-[300] animate-in fade-in">
-        <div className="text-center">
-          <Video size={64} className="text-white mx-auto mb-4 animate-pulse" />
-          <p className="text-white font-bold text-lg mb-2">Cargando la Magia...</p>
-          <p className="text-stone-400 text-sm">Mostrando mensaje de nuestros sponsors</p>
-        </div>
-      </div>
-    );
-  }
-
+const PaywallModal = ({ onClose, onComingSoon }: { onClose: () => void, onComingSoon: () => void }) => {
   return (
     <div className="fixed inset-0 bg-stone-900/60 backdrop-blur-md flex items-end justify-center p-4 z-[200] animate-in fade-in duration-300">
       <div className="bg-white w-full max-w-md rounded-[2.5rem] p-6 shadow-[0_-20px_60px_rgba(0,0,0,0.3)] animate-in slide-in-from-bottom-8 relative overflow-hidden max-h-[90vh] overflow-y-auto no-scrollbar">
@@ -416,11 +396,11 @@ const PaywallModal = ({ onClose, onWatchAd }: { onClose: () => void, onWatchAd: 
           </ul>
         </div>
 
-        <button className="w-full py-5 bg-gradient-to-r from-amber-400 to-orange-500 text-white rounded-[1.5rem] font-black text-lg shadow-[0_10px_25px_rgba(245,158,11,0.4)] active:scale-95 transition-all mb-4">
+        <button onClick={onComingSoon} className="w-full py-5 bg-gradient-to-r from-amber-400 to-orange-500 text-white rounded-[1.5rem] font-black text-lg shadow-[0_10px_25px_rgba(245,158,11,0.4)] active:scale-95 transition-all mb-4">
           Comenzar prueba gratis
         </button>
 
-        <button onClick={handleWatchAd} className="w-full py-4 bg-white border-2 border-stone-100 text-stone-500 rounded-[1.5rem] font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-all hover:bg-stone-50">
+        <button onClick={onComingSoon} className="w-full py-4 bg-white border-2 border-stone-100 text-stone-500 rounded-[1.5rem] font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-all hover:bg-stone-50">
           <Video size={18} className="text-stone-400"/> 1 Magia Extra (Ver Anuncio)
         </button>
 
@@ -580,11 +560,11 @@ const AuthView = ({ onAlert }: AuthViewProps) => {
           </div>
 
           <div className="flex gap-3">
-            <button className="flex-1 py-4 bg-white border border-stone-200 rounded-[1.2rem] font-bold text-sm text-stone-700 flex items-center justify-center gap-2 active:scale-95 transition-all shadow-sm hover:bg-stone-50">
+            <button onClick={() => onAlert("¡Muy pronto! De momento entra con tu email. ✉️")} className="flex-1 py-4 bg-white border border-stone-200 rounded-[1.2rem] font-bold text-sm text-stone-700 flex items-center justify-center gap-2 active:scale-95 transition-all shadow-sm hover:bg-stone-50">
               <svg className="w-5 h-5" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
               Google
             </button>
-            <button className="flex-1 py-4 bg-black text-white rounded-[1.2rem] font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-all shadow-sm hover:bg-stone-800">
+            <button onClick={() => onAlert("¡Muy pronto! De momento entra con tu email. ✉️")} className="flex-1 py-4 bg-black text-white rounded-[1.2rem] font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-all shadow-sm hover:bg-stone-800">
               <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.04 2.26-.79 3.59-.79 1.56 0 2.95.69 3.77 1.83-3.21 1.98-2.63 6.01.6 7.24-.71 1.73-1.6 3.42-3.04 3.89zm-4.32-13.6c-.22-2.5 2.04-4.58 4.39-4.68.32 2.59-2.27 4.67-4.39 4.68z"/></svg>
               Apple
             </button>
@@ -652,7 +632,7 @@ const OnboardingView = ({ onComplete }: OnboardingProps) => {
 };
 
 interface DashboardProps { savings: number; wasteSaved: number; totalItems: number; profileName: string; urgentCount: number; onViewPantry: () => void; streak: number; onOpenSettings: () => void; }
-const DashboardView = ({ savings, wasteSaved, totalItems, profileName, urgentCount, onViewPantry, streak, onOpenSettings }: DashboardProps) => {
+const DashboardView = ({ savings, wasteSaved, totalItems, urgentCount, onViewPantry, streak, onOpenSettings }: DashboardProps) => {
   const level = useMemo(() => {
     if (savings < 30) return { name: "Pinche Aprendiz", icon: "🌱", color: "text-stone-500", next: 30 };
     if (savings < 100) return { name: "Chef con Arte", icon: "👨‍🍳", color: "text-teal-500", next: 100 };
@@ -675,8 +655,8 @@ const DashboardView = ({ savings, wasteSaved, totalItems, profileName, urgentCou
   useEffect(() => {
     const hasSeenWelcome = localStorage.getItem('welcome_notification_sent');
     if (!hasSeenWelcome && isOneSignalInitialized) {
-      OneSignal.sendTag('user_level', level.name);
-      OneSignal.sendOutcome('dashboard_viewed');
+      OneSignal.User.addTag('user_level', level.name);
+      OneSignal.Session.sendOutcome('dashboard_viewed').catch(console.error);
       localStorage.setItem('welcome_notification_sent', 'true');
     }
   }, [level.name]);
@@ -772,7 +752,7 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
     setIngredients(ingredients.map((i: any) => {
       if (i.id !== id) return i;
       const next: Record<ExpiryStatus, ExpiryStatus> = { 'fresh': 'soon', 'soon': 'urgent', 'urgent': 'fresh' };
-      return { ...i, expiryStatus: next[i.expiryStatus] };
+      return { ...i, expiryStatus: next[i.expiryStatus as ExpiryStatus] };
     }));
   };
 
@@ -780,18 +760,10 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!GEMINI_API_KEY) {
-      return onAlert("Falta la clave mágica del Chef (API KEY).");
-    }
-
     setIsScanning(true);
     setScanStartTime(Date.now());
 
-    const reader = new FileReader();
-    reader.onloadend = async () => {
-      const base64String = (reader.result as string).split(',')[1];
-      const items = await scanIngredientsFromImage(GEMINI_API_KEY, base64String, file.type);
-      
+    const items = await scanIngredientsFromImage(file);
       if (items && items.length > 0) {
          const newIngs = items.map(item => ({
            id: Date.now().toString() + Math.random().toString(),
@@ -805,9 +777,7 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
       } else {
          onAlert("Mmm... La foto está un poco borrosa o no he reconocido comida. ¡Inténtalo de nuevo!");
       }
-      setIsScanning(false);
-    };
-    reader.readAsDataURL(file);
+    setIsScanning(false);
   };
 
   const phrases = ["Tu lienzo en blanco culinario 🎨", "¡Vamos a darle vida a estos ingredientes! ✨", "Cero desperdicio, máximo sabor 🤤", "Aquí empieza la magia de hoy 🪄"];
@@ -956,7 +926,7 @@ const ShoppingView = ({ list, setList, onAlert }: ShoppingProps) => {
             <p className="font-bold text-lg text-stone-600">Todo comprado.</p>
           </div>
         ) : (
-          list.map((i: any, index: number) => (
+          list.map((i: any) => (
             <div key={i.id} onClick={() => toggle(i.id)} className={`p-5 rounded-[1.5rem] border flex items-center gap-4 cursor-pointer transition-all duration-300 animate-fade-slide active:scale-[0.98] ${i.checked ? 'opacity-50 bg-stone-50 border-transparent' : 'bg-white border-stone-100 shadow-sm hover:shadow-md'}`}>
               <div className={`w-7 h-7 rounded-full border-2 flex items-center justify-center ${i.checked ? 'bg-teal-500 border-teal-500' : 'border-stone-300 bg-stone-50'}`}>
                 {i.checked && <Check size={16} className="text-white animate-pop-in" strokeWidth={3}/>}
@@ -1094,25 +1064,19 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!GEMINI_API_KEY) return onAlert("Falta la clave mágica del Chef (API KEY).");
+    if (file.size > MAX_FILE_BYTES) return onAlert("Ese PDF pesa demasiado para el Chef. Prueba con uno de menos de 3 MB. 📄");
 
     setIsScanningDiet(true);
     setDietScanStartTime(Date.now());
 
-    const reader = new FileReader();
-    reader.onloadend = async () => {
-      const base64String = (reader.result as string).split(',')[1];
-      const dietSummary = await scanDietPDF(GEMINI_API_KEY, base64String, file.type);
-      
-      if (dietSummary && !dietSummary.includes("Error")) {
+    const dietSummary = await scanDietPDF(file);
+      if (dietSummary) {
          setL({ ...l, dietContext: dietSummary, style: 'Dieta Médica/Nutricionista' });
          onAlert(`¡Dieta escaneada con éxito! El Chef ha memorizado tus calorías y platos recomendados. 🩺✨`);
       } else {
          onAlert("Mmm... No he podido leer bien ese PDF. ¿Estás seguro de que es un documento de texto claro?");
       }
-      setIsScanningDiet(false);
-    };
-    reader.readAsDataURL(file);
+    setIsScanningDiet(false);
   };
 
   if (isScanningDiet) {
@@ -1503,7 +1467,51 @@ const PlannerView = ({ plan, onReset, loading, loadingStartTime, onGenerate, pla
   );
 };
 
-const RecipeDetail = ({ recipe, onBack, onCooked, onSave, isSaved, onAlert }: RecipeDetailProps) => {
+const SubstituteModal = ({ ingredient, dietContext, onClose }: { ingredient: string; dietContext?: string; onClose: () => void; }) => {
+  const [newFood, setNewFood] = useState('');
+  const [result, setResult] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const calculate = async () => {
+    if (!newFood.trim()) return;
+    setLoading(true);
+    const res = await calculateSubstitute(ingredient, newFood, dietContext);
+    setResult(res || "El Chef está liado calculando ahora mismo. Inténtalo de nuevo en un minuto.");
+    setLoading(false);
+  };
+
+  return (
+    <div className="fixed inset-0 bg-stone-900/60 backdrop-blur-md flex items-end justify-center p-4 z-[200] animate-in fade-in duration-300">
+      <div className="bg-white w-full max-w-md rounded-[2.5rem] p-6 shadow-2xl relative overflow-hidden animate-in slide-in-from-bottom-8">
+        <button onClick={onClose} className="absolute top-6 right-6 text-stone-400 bg-stone-50 p-2 rounded-full"><X size={20}/></button>
+        <div className="w-16 h-16 bg-teal-50 rounded-full flex items-center justify-center mx-auto mb-4"><RefreshCw size={32} className="text-teal-500" /></div>
+        <h2 className="text-2xl font-black text-stone-800 text-center mb-2">Sustituto Mágico</h2>
+        <p className="text-center text-stone-500 text-sm mb-6">Vas a cambiar: <strong className="text-stone-800">{ingredient}</strong></p>
+
+        {!result ? (
+          <div className="space-y-4">
+            <input value={newFood} onChange={e => setNewFood(e.target.value)} placeholder="¿Qué tienes en la nevera? (Ej: Pollo)" className="w-full p-5 bg-stone-50 rounded-xl font-bold border border-stone-200 focus:border-teal-400 outline-none" />
+            <button onClick={calculate} disabled={loading} className="w-full py-5 bg-teal-500 text-white rounded-xl font-black text-lg active:scale-95 shadow-md flex justify-center">
+              {loading ? <Loader2 className="animate-spin" /> : "Calcular Cantidad ⚖️"}
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <div className="bg-teal-50 p-5 rounded-xl border border-teal-100">
+              <p className="font-bold text-teal-800 leading-relaxed text-center">{result}</p>
+            </div>
+            <button onClick={onClose} className="w-full py-5 bg-stone-900 text-white rounded-xl font-black text-lg active:scale-95">¡Entendido, a cocinar!</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+interface RecipeDetailProps { recipe: Recipe; dietContext?: string; onBack: () => void; onCooked: () => void; onSave: () => void; isSaved: boolean; onAlert: (m: string) => void; }
+const RecipeDetail = ({ recipe, dietContext, onBack, onCooked, onSave, isSaved, onAlert }: RecipeDetailProps) => {
+  const [ingredientToSwap, setIngredientToSwap] = useState('');
+
   if (!recipe || !recipe.title) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-8 bg-[#FDFBF7] animate-in fade-in z-50 relative">
@@ -1518,12 +1526,12 @@ const RecipeDetail = ({ recipe, onBack, onCooked, onSave, isSaved, onAlert }: Re
   let rawIng = recipe?.ingredients;
   let rawSteps = recipe?.steps || (recipe as any)?.instructions || [];
   
-  let safeIngredients = [];
+  let safeIngredients: any[] = [];
   if (Array.isArray(rawIng)) safeIngredients = rawIng;
   else if (typeof rawIng === 'object' && rawIng !== null) safeIngredients = Object.values(rawIng);
   else if (typeof rawIng === 'string') safeIngredients = [rawIng];
 
-  let safeSteps = [];
+  let safeSteps: any[] = [];
   if (Array.isArray(rawSteps)) safeSteps = rawSteps;
   else if (typeof rawSteps === 'object' && rawSteps !== null) safeSteps = Object.values(rawSteps);
   else if (typeof rawSteps === 'string') safeSteps = [rawSteps];
@@ -1579,7 +1587,8 @@ const RecipeDetail = ({ recipe, onBack, onCooked, onSave, isSaved, onAlert }: Re
           {safeIngredients.map((ing: any, i: number) => (
             <div key={i} className="p-4 bg-stone-50/50 rounded-xl font-bold text-sm border border-stone-100 flex items-start gap-3">
               <div className="w-2.5 h-2.5 mt-1 rounded-full bg-teal-500 shrink-0"></div>
-              <span className="text-stone-700 leading-snug"><FormattedText text={getSafeString(ing)} /></span>
+              <span className="flex-1 text-stone-700 leading-snug"><FormattedText text={getSafeString(ing)} /></span>
+              <button onClick={() => setIngredientToSwap(getSafeString(ing))} className="shrink-0 flex items-center gap-1 text-[10px] uppercase font-black text-stone-500 active:scale-90 transition-all"><RefreshCw size={14}/> Cambiar</button>
             </div>
           ))}
         </div>
@@ -1601,10 +1610,12 @@ const RecipeDetail = ({ recipe, onBack, onCooked, onSave, isSaved, onAlert }: Re
       <button onClick={onCooked} className="w-full py-6 bg-stone-900 text-white rounded-[2rem] font-black text-xl shadow-[0_15px_40px_rgba(0,0,0,0.2)] active:scale-95 flex justify-center gap-3 items-center hover:bg-black hover:shadow-[0_20px_50px_rgba(0,0,0,0.3)] transition-all animate-fade-slide" style={{ animationDelay: '200ms' }}>
         <CheckCircle2 size={28} className="animate-wiggle"/> ¡Plato terminado! 🤤
       </button>
+      {ingredientToSwap && <SubstituteModal ingredient={ingredientToSwap} dietContext={dietContext} onClose={() => setIngredientToSwap('')} />}
     </div>
   );
 };
 
+interface ConsumptionModalProps { recipe: Recipe; ingredients: Ingredient[]; onConfirm: (consumed: string[]) => void; onClose: () => void; }
 const ConsumptionModal = ({ recipe, ingredients, onConfirm, onClose }: ConsumptionModalProps) => {
   const safeRecIngs = Array.isArray(recipe?.ingredients) ? recipe.ingredients : [];
   const relevant = useMemo(() => {
@@ -1724,7 +1735,7 @@ export default function App() {
       
       if (p) {
         let safeAlg = Array.isArray(p.allergies) ? p.allergies : (typeof p.allergies === 'string' ? [p.allergies] : []);
-        setProfile({ ...p, allergies: safeAlg });
+        setProfile({ ...p, allergies: safeAlg, dietContext: localProfileStr ? JSON.parse(localProfileStr).dietContext : undefined });
         setSavings(p.savings || 0); setWasteSaved(p.waste_saved || 0);
         if (!localProfileStr) navigateTo('dashboard');
       } else if (localProfileStr) {
@@ -1737,7 +1748,7 @@ export default function App() {
       if (l && l.length > 0) setShoppingList(l);
       
       if (POSTHOG_KEY && typeof posthog !== 'undefined' && posthog.identify) posthog.identify(uid, { email: user?.email });
-      if (isOneSignalInitialized && typeof OneSignal !== 'undefined') OneSignal.setExternalUserId(uid);
+      if (isOneSignalInitialized && typeof OneSignal !== 'undefined') OneSignal.login(uid).catch(console.error);
     } catch (err) {}
     setGlobalLoading(false);
   };
@@ -1791,10 +1802,9 @@ export default function App() {
   }, [user]);
 
   const generate = useCallback(async (cravingText: string = '') => {
-    if (!GEMINI_API_KEY) return setAlertMessage("Falta la clave mágica del Chef (API KEY). 🔌");
     if (ingredients.length === 0 && mode === 'aprovechamiento') return setAlertMessage("¡Tu nevera está vacía! Añade algo para hacer magia de aprovechamiento. 🧊");
     setLoading(true); setLoadingStartTime(Date.now()); 
-    const data = await generateRealPlan(GEMINI_API_KEY, ingredients, profile, mode, planType, batchConfig, cravingText, setAlertMessage);
+    const data = await generateRealPlan(ingredients, profile, mode, planType, batchConfig, cravingText);
     if (data) {
       if (data.lunch) data.lunch.id = Date.now().toString() + "-L";
       if (data.dinner) data.dinner.id = Date.now().toString() + "-D";
@@ -1865,12 +1875,12 @@ export default function App() {
     await supabase.auth.signOut();
     localStorage.clear();
     if (POSTHOG_KEY) posthog.reset();
-    if (isOneSignalInitialized) OneSignal.removeExternalUserId();
+    if (isOneSignalInitialized) await OneSignal.logout().catch(console.error);
     window.location.reload();
   }, []);
 
   if (globalLoading) return <div className="min-h-screen bg-[#FDFBF7] flex flex-col items-center justify-center"><Loader2 className="w-12 h-12 animate-spin text-teal-500 mb-4"/><p className="font-bold text-stone-500">Encendiendo los fogones...</p></div>;
-  if (view === 'auth') return <AuthView onAlert={setAlertMessage} />;
+  if (view === 'auth') return <><CustomAlert message={alertMessage} onClose={() => setAlertMessage('')} /><AuthView onAlert={setAlertMessage} /></>;
   if (view === 'onboarding') return <OnboardingView onComplete={() => { saveProfileCloud(profile); navigateTo('dashboard'); }} />;
 
   const urgentCount = ingredients.filter(i => i.expiryStatus === 'urgent').length;
@@ -1884,9 +1894,9 @@ export default function App() {
       {showPaywall && (
         <PaywallModal 
           onClose={() => setShowPaywall(false)} 
-          onWatchAd={() => {
+          onComingSoon={() => {
             setShowPaywall(false);
-            setAlertMessage("¡Magia recuperada! Tienes 1 uso extra por ver el vídeo. ✨");
+            setAlertMessage("¡PlatoPlan Premium llegará muy pronto! De momento lo tienes todo gratis. ✨");
           }} 
         />
       )}
@@ -1915,6 +1925,7 @@ export default function App() {
         {view === 'recipe-detail' && (
           <RecipeDetail 
             recipe={selectedRecipe as Recipe} 
+            dietContext={profile.dietContext} 
             onBack={() => { 
               localStorage.removeItem('platoplan_selected_recipe'); 
               const prevView = history.some(h => h.id === selectedRecipe?.id || h.title === selectedRecipe?.title) ? 'history' : 'planner'; 
