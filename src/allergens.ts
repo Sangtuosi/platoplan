@@ -2,7 +2,8 @@
 // Es una red de seguridad por palabras: reduce errores, pero no garantiza que un plato sea apto.
 
 interface RecipeLike { title?: unknown; ingredients?: unknown; steps?: unknown; }
-interface PlanLike { lunch?: RecipeLike; lunch_alt?: RecipeLike; dinner?: RecipeLike; dinner_alt?: RecipeLike; days?: { lunch?: RecipeLike; dinner?: RecipeLike }[]; shopping_list?: unknown; }
+type DayLike = { breakfast?: RecipeLike; lunch?: RecipeLike; dinner?: RecipeLike };
+interface PlanLike extends DayLike { breakfast_alt?: RecipeLike; lunch_alt?: RecipeLike; dinner_alt?: RecipeLike; days?: DayLike[]; shopping_list?: unknown; }
 interface Rule { name: string; words: string[]; safe?: RegExp; } // safe: expresiones que no cuentan como ese alimento
 
 const PLANT_BASED = /\b(vegan[oa]s?|vegetal(es)?|vegetarian[oa]s?)\b/;
@@ -20,7 +21,7 @@ const SAFE_PORK = /\bjamon (cocido )?de (pavo|pollo|pato)\b/g;
 
 const RULES: { key: RegExp; words: string[]; safe?: RegExp; marker?: RegExp }[] = [
   { key: /gluten|trigo|celia/, marker: /\bsin gluten\b/, safe: /\btrigo sarraceno\b|\bharina de (maiz|arroz|garbanzos?|almendras?|coco|tapioca|yuca)\b|\b(pasta|fideos|tallarines|espaguetis|macarrones) de (arroz|maiz|lentejas?|garbanzos?|trigo sarraceno)\b|\bpasta de (tomate|curry|sesamo|miso|aceitunas?|anchoas?)\b/g,
-    words: ['gluten', 'trigo', 'harina', 'pan', 'pasta', 'espagueti', 'macarron', 'fideo', 'tallarin', 'noqui', 'lasana', 'canelon', 'cuscus', 'bulgur', 'cebada', 'centeno', 'espelta', 'avena', 'semola', 'seitan', 'panko', 'hojaldre', 'masa de pizza', 'galleta', 'picatoste', 'cerveza', 'salsa de soja'] },
+    words: ['gluten', 'trigo', 'harina', 'pan', 'pasta', 'espagueti', 'macarron', 'fideo', 'tallarin', 'noqui', 'lasana', 'canelon', 'cuscus', 'bulgur', 'cebada', 'centeno', 'espelta', 'avena', 'semola', 'seitan', 'panko', 'hojaldre', 'masa de pizza', 'galleta', 'picatoste', 'cruasan', 'croissant', 'brioche', 'bollo', 'bolleria', 'bizcocho', 'magdalena', 'gofre', 'granola', 'muesli', 'cereales', 'cerveza', 'salsa de soja'] },
   { key: /^queso de cabra$/, words: ['queso de cabra', 'rulo de cabra'] },
   { key: /lactosa/, marker: /\bsin lactosa\b|\bvegan[oa]s?\b/, safe: SAFE_DAIRY, words: DAIRY },
   { key: /lacteo|leche|aplv|caseina/, marker: PLANT_BASED, safe: SAFE_DAIRY, words: DAIRY },
@@ -73,7 +74,7 @@ const breaks = (text: string, check: Check) => {
 
 /** Devuelve los nombres de las alergias o dietas que el menú no respeta. */
 export const findForbidden = (plan: PlanLike, allergies: string[], diet: string): string[] => {
-  const recipes = [plan.lunch, plan.lunch_alt, plan.dinner, plan.dinner_alt, ...(Array.isArray(plan.days) ? plan.days : []).flatMap(d => [d?.lunch, d?.dinner])].filter((r): r is RecipeLike => !!r);
+  const recipes = [plan.breakfast, plan.breakfast_alt, plan.lunch, plan.lunch_alt, plan.dinner, plan.dinner_alt, ...(Array.isArray(plan.days) ? plan.days : []).flatMap(d => [d?.breakfast, d?.lunch, d?.dinner])].filter((r): r is RecipeLike => !!r);
   const shopping = asList(plan.shopping_list);
   return checksFor(allergies, diet).filter(check =>
     shopping.some(text => breaks(text, check)) ||
@@ -94,10 +95,10 @@ export const ALLERGENS = ['Gluten', 'Lácteos', 'Huevos', 'Cacahuete', 'Frutos s
 const LABELLED_ALLERGY = /gluten|trigo|celia|lacteo|leche|lactosa|aplv|caseina|huevo|cacah|cacag|cacaue|cacaho|\bmani(es)?\b|frutos? secos?|frutos de cascara|nuez|nueces|almendra|avellana|pistacho|anacardo|pescado|marisco|crustaceo|molusco|soja|sesamo|mostaza|apio|altramu|lupino|sulfito/;
 
 // Productos elaborados o a granel que a menudo comparten fábrica con alérgenos. No es una lista completa.
-const CHECK_LABEL = ['pan', 'panecillo', 'picatoste', 'panko', 'tostada', 'biscote', 'tortilla de trigo', 'tortilla de maiz', 'fajita', 'harina', 'masa', 'hojaldre', 'empanadilla', 'pasta', 'galleta', 'bizcocho', 'bolleria',
+const CHECK_LABEL = ['pan', 'panecillo', 'picatoste', 'panko', 'tostada', 'biscote', 'tortilla de trigo', 'tortilla de maiz', 'fajita', 'harina', 'masa', 'hojaldre', 'empanadilla', 'pasta', 'galleta', 'bizcocho', 'bolleria', 'cruasan', 'croissant', 'brioche', 'bollo', 'magdalena', 'gofre', 'tortita', 'barrita',
   'especia', 'curry', 'comino', 'pimenton', 'curcuma', 'canela', 'pimienta', 'oregano', 'garam masala', 'ras el hanout', 'sazonador', 'ajo en polvo', 'cebolla en polvo', 'nuez moscada',
   'salsa', 'pesto', 'mayonesa', 'mostaza', 'ketchup', 'hummus', 'tahini', 'caldo', 'pastilla de caldo', 'sopa',
-  'chocolate', 'cacao', 'cereal', 'muesli', 'granola', 'avena', 'semilla', 'sesamo', 'frutos secos', 'almendra', 'nuez', 'nueces', 'avellana', 'anacardo', 'pistacho', 'pinon', 'pasas', 'datil', 'crema de',
+  'chocolate', 'cacao', 'cereal', 'muesli', 'granola', 'avena', 'semilla', 'chia', 'lino', 'linaza', 'pipas', 'sesamo', 'frutos secos', 'almendra', 'nuez', 'nueces', 'avellana', 'anacardo', 'pistacho', 'pinon', 'pasas', 'datil', 'crema de',
   'embutido', 'salchicha', 'chorizo', 'hamburguesa', 'albondiga', 'seitan', 'tofu', 'tempeh', 'rebozado', 'empanado', 'helado', 'yogur', 'turron', 'mazapan', 'margarina', 'aceite vegetal', 'aceite de semillas', 'proteina en polvo'];
 
 export const labelledAllergies = (allergies: string[]) => allergies.filter(a => LABELLED_ALLERGY.test(normalize(a)));
