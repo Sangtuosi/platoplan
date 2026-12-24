@@ -13,6 +13,7 @@ const FISH = ['pescado', 'salmon', 'atun', 'merluza', 'bacalao', 'dorada', 'lubi
 const SHELLFISH = ['marisco', 'gamba', 'langostino', 'camaron', 'cigala', 'bogavante', 'langosta', 'cangrejo', 'mejillon', 'almeja', 'berberecho', 'ostra', 'vieira', 'navajas', 'calamar', 'sepia', 'pulpo', 'chipiron', 'surimi', 'percebe', 'necora', 'zamburina', 'buey de mar'];
 const DAIRY = ['leche', 'queso', 'quesito', 'nata', 'yogur', 'mantequilla', 'mozzarella', 'parmesano', 'ricotta', 'requeson', 'feta', 'kefir', 'cuajada', 'bechamel', 'mascarpone', 'cheddar', 'burrata', 'manchego', 'gorgonzola', 'suero de leche'];
 const EGG = ['huevo', 'clara', 'mayonesa', 'merengue'];
+const PEANUT = ['cacahuete', 'cacahuate', 'mani', 'peanut', 'satay', 'mole', 'frutos secos'];
 const SAFE_DAIRY = /\b(leche|bebida|yogur|nata|crema) (de )?(coco|almendras?|soja|avena|arroz|avellanas?)\b|\b(mantequilla|manteca) de (cacahuete|almendras?|cacao|anacardos?)\b/g;
 const SAFE_BEEF = /\bbuey de mar\b|\bcarne picada de (pollo|pavo|cerdo|soja)\b/g;
 const SAFE_PORK = /\bjamon (cocido )?de (pavo|pollo|pato)\b/g;
@@ -26,8 +27,11 @@ const RULES: { key: RegExp; words: string[]; safe?: RegExp; marker?: RegExp }[] 
   { key: /huevo/, marker: PLANT_BASED, words: EGG },
   { key: /marisco|crustaceo|molusco/, words: SHELLFISH },
   { key: /pescado/, words: FISH },
-  { key: /frutos? secos?|nuez|nueces/, safe: /\bnuez moscada\b/g, words: ['frutos secos', 'nuez', 'nueces', 'almendra', 'avellana', 'pistacho', 'anacardo', 'pinon', 'macadamia', 'pecana', 'praline', 'cacahuete', 'mazapan', 'turron'] },
-  { key: /cacahuete|^mani(es)?$/, words: ['cacahuete', 'cacahuate', 'mani', 'frutos secos'] },
+  { key: /frutos? secos?|frutos de cascara|nuez|nueces|almendra|avellana|pistacho|anacardo/, safe: /\bnuez moscada\b/g, words: ['frutos secos', 'nuez', 'nueces', 'almendra', 'avellana', 'pistacho', 'anacardo', 'pinon', 'macadamia', 'pecana', 'praline', 'mazapan', 'turron', 'pesto', 'gianduja', ...PEANUT] },
+  { key: /cacah|cacag|cacaue|cacaho|\bmani(es)?\b/, words: PEANUT },
+  { key: /mostaza/, words: ['mostaza', 'dijon'] },
+  { key: /altramu|lupino/, words: ['altramuz', 'altramuces', 'lupino'] },
+  { key: /sulfito/, words: ['sulfito', 'vino', 'vinagre', 'orejones', 'sidra', 'mosto'] },
   { key: /soja/, words: ['soja', 'tofu', 'tempeh', 'miso', 'edamame', 'tamari', 'teriyaki'] },
   { key: /sesamo/, words: ['sesamo', 'tahini', 'tahin', 'ajonjoli', 'hummus'] },
   { key: /ternera/, safe: SAFE_BEEF, words: BEEF },
@@ -84,3 +88,23 @@ export const findForbidden = (plan: PlanLike, allergies: string[], diet: string)
 };
 
 export const isForbiddenFood = (food: string, allergies: string[], diet: string) => findForbidden({ shopping_list: [food] }, allergies, diet);
+
+/** Los 14 alérgenos que la Unión Europea obliga a declarar (crustáceos y moluscos van juntos en "Marisco"). */
+export const ALLERGENS = ['Gluten', 'Lácteos', 'Huevos', 'Cacahuete', 'Frutos secos', 'Pescado', 'Marisco', 'Soja', 'Sésamo', 'Mostaza', 'Apio', 'Altramuces', 'Sulfitos'];
+const LABELLED_ALLERGY = /gluten|trigo|celia|lacteo|leche|lactosa|aplv|caseina|huevo|cacah|cacag|cacaue|cacaho|\bmani(es)?\b|frutos? secos?|frutos de cascara|nuez|nueces|almendra|avellana|pistacho|anacardo|pescado|marisco|crustaceo|molusco|soja|sesamo|mostaza|apio|altramu|lupino|sulfito/;
+
+// Productos elaborados o a granel que a menudo comparten fábrica con alérgenos. No es una lista completa.
+const CHECK_LABEL = ['pan', 'panecillo', 'picatoste', 'panko', 'tostada', 'biscote', 'tortilla de trigo', 'tortilla de maiz', 'fajita', 'harina', 'masa', 'hojaldre', 'empanadilla', 'pasta', 'galleta', 'bizcocho', 'bolleria',
+  'especia', 'curry', 'comino', 'pimenton', 'curcuma', 'canela', 'pimienta', 'oregano', 'garam masala', 'ras el hanout', 'sazonador', 'ajo en polvo', 'cebolla en polvo', 'nuez moscada',
+  'salsa', 'pesto', 'mayonesa', 'mostaza', 'ketchup', 'hummus', 'tahini', 'caldo', 'pastilla de caldo', 'sopa',
+  'chocolate', 'cacao', 'cereal', 'muesli', 'granola', 'avena', 'semilla', 'sesamo', 'frutos secos', 'almendra', 'nuez', 'nueces', 'avellana', 'anacardo', 'pistacho', 'pinon', 'pasas', 'datil', 'crema de',
+  'embutido', 'salchicha', 'chorizo', 'hamburguesa', 'albondiga', 'seitan', 'tofu', 'tempeh', 'rebozado', 'empanado', 'helado', 'yogur', 'turron', 'mazapan', 'margarina', 'aceite vegetal', 'aceite de semillas', 'proteina en polvo'];
+
+export const labelledAllergies = (allergies: string[]) => allergies.filter(a => LABELLED_ALLERGY.test(normalize(a)));
+
+/** Dice si conviene mirar la etiqueta de ese producto por posibles trazas. */
+export const needsLabelCheck = (food: unknown, allergies: string[]): boolean => {
+  if (labelledAllergies(allergies).length === 0) return false;
+  const text = normalize(food);
+  return CHECK_LABEL.some(word => hasWord(text, word));
+};

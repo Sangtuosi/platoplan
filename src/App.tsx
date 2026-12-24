@@ -11,7 +11,7 @@ import {
   ChevronLeft, ThermometerSnowflake, Settings2, X, Loader2, User, AlertCircle, Bell, Camera, Heart, XOctagon, Crown, Video, FileText, Bookmark
 } from 'lucide-react';
 import { APP_NAME, SUPPORT_EMAIL } from './brand';
-import { findForbidden, isForbiddenFood } from './allergens';
+import { ALLERGENS, findForbidden, isForbiddenFood, labelledAllergies, needsLabelCheck } from './allergens';
 
 // --- 1. CONFIGURACIÓN DE SERVIDORES Y PRODUCCIÓN ---
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || '';
@@ -153,8 +153,8 @@ const DIET_OPTIONS = [
 
 const DISLIKES_OPTIONS = [
   'Aguacate', 'Ternera', 'Pimientos', 'Coliflor', 'Berenjena',
-  'Huevos', 'Queso de cabra', 'Champiñones', 'Cerdo', 'Salmón',
-  'Marisco', 'Atún', 'Cilantro', 'Lácteos', 'Gluten', 'Picante'
+  'Queso de cabra', 'Champiñones', 'Cerdo', 'Salmón',
+  'Atún', 'Cilantro', 'Picante'
 ];
 
 const ROBOT_OPTIONS = [
@@ -298,7 +298,7 @@ const generateRealPlan = async (
       ? `ESTÁS EN MODO 'CERO SOBRAS'. Usa EXCLUSIVAMENTE los ingredientes disponibles (salvo que la dieta médica te exija comprar algo vital). Asigna un 'wasteValue' (Ej: 3.50) del dinero salvado de la basura.`
       : `MODO CHEF. Libertad creativa. Puedes añadir ingredientes a la 'shopping_list' si es necesario.`;
 
-    const commonRules = `REGLAS GENERALES: 1. GRAMOS EXACTOS para ${profile.people} personas. 2. Usa: ${profile.robot || 'olla/sartén'}. 3. TÍTULOS CLAROS. 4. CENAS LIGERAS (Si no están definidas por la dieta médica). 5. NO incluyas sal/agua en shopping_list.`;
+    const commonRules = `REGLAS GENERALES: 1. GRAMOS EXACTOS para ${profile.people} personas. 2. Usa: ${profile.robot || 'olla/sartén'}. 3. TÍTULOS CLAROS. 4. CENAS LIGERAS (Si no están definidas por la dieta médica). 5. NO incluyas sal/agua en shopping_list.${labelledAllergies(safeAllergies).length > 0 ? ' 6. HAY UNA ALERGIA: prioriza alimentos frescos sin procesar y evita, si puedes, pan, salsas, caldos y mezclas de especias envasados, que pueden llevar trazas. NUNCA afirmes que un plato es seguro o apto para alérgicos.' : ''}`;
 
     if (planType === 'daily') {
       taskPrompt = `TAREA: Menú 1 día. Genera Opción A y B para Almuerzo y Cena.\n${modeInstructions}`;
@@ -735,12 +735,17 @@ const OnboardingView = ({ profile, onComplete }: OnboardingProps) => {
               <input value={customFood} onChange={e => setCustomFood(e.target.value)} onKeyDown={e => e.key === 'Enter' && addCustomFood()} aria-label="Otro alimento que evitar" placeholder="Ej: Frutos secos..." className="flex-1 min-w-0 p-4 rounded-xl border border-stone-200 outline-none focus:border-teal-400 font-bold bg-white shadow-sm"/>
               <button onClick={addCustomFood} className="bg-stone-800 text-white px-5 rounded-xl font-bold text-sm shadow-md active:scale-95">Añadir</button>
             </div>
-            <div className="flex flex-wrap gap-2 mb-6">
-              {Array.from(new Set([...avoided, ...DISLIKES_OPTIONS])).map(f => (
-                <button key={f} aria-pressed={avoided.includes(f)} onClick={() => toggleFood(f)} className={`px-4 py-3 rounded-xl font-bold text-sm transition-all active:scale-95 ${avoided.includes(f) ? 'bg-orange-500 text-white shadow-md' : 'bg-stone-100 text-stone-600'}`}>{f}</button>
-              ))}
-            </div>
-            <p className="text-xs text-stone-500 font-medium mb-6 leading-relaxed">Las recetas las crea una inteligencia artificial y puede equivocarse. Si tienes una alergia, revisa siempre los ingredientes y las etiquetas.</p>
+            {[{ title: 'Alergias e intolerancias', foods: ALLERGENS }, { title: 'No me gusta', foods: [...avoided.filter(f => !ALLERGENS.includes(f) && !DISLIKES_OPTIONS.includes(f)), ...DISLIKES_OPTIONS] }].map(group => (
+              <div key={group.title} className="mb-6">
+                <h2 className="font-black text-sm mb-3">{group.title}</h2>
+                <div className="flex flex-wrap gap-2">
+                  {group.foods.map(f => (
+                    <button key={f} aria-pressed={avoided.includes(f)} onClick={() => toggleFood(f)} className={`px-4 py-3 rounded-xl font-bold text-sm transition-all active:scale-95 ${avoided.includes(f) ? 'bg-orange-700 text-white shadow-md' : 'bg-stone-100 text-stone-600'}`}>{f}</button>
+                  ))}
+                </div>
+              </div>
+            ))}
+            <p className="text-sm text-amber-950 bg-amber-50 border border-amber-200 rounded-xl p-4 font-medium mb-6 leading-relaxed">Las recetas las crea una inteligencia artificial y puede equivocarse. No podemos saber si un producto lleva trazas: si hay una alergia, revisa siempre todos los ingredientes y sus etiquetas.</p>
             <label className="flex gap-3 items-start text-sm text-stone-600 font-medium mb-6 leading-relaxed">
               <input type="checkbox" checked={healthConsent} onChange={e => setHealthConsent(e.target.checked)} className="mt-1 w-5 h-5 shrink-0 accent-teal-600"/>
               <span>{HEALTH_CONSENT_TEXT} <a href="/privacidad" target="_blank" className="text-teal-700 underline">Privacidad</a></span>
@@ -987,8 +992,8 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
   );
 };
 
-interface ShoppingProps { list: ShoppingItem[]; setList: (l: ShoppingItem[]) => void; onAlert: (m: string) => void; }
-const ShoppingView = ({ list, setList, onAlert }: ShoppingProps) => {
+interface ShoppingProps { list: ShoppingItem[]; allergies: string[]; diet: string; setList: (l: ShoppingItem[]) => void; onAlert: (m: string) => void; }
+const ShoppingView = ({ list, allergies, diet, setList, onAlert }: ShoppingProps) => {
   const [n, setN] = useState('');
   
   const add = () => { 
@@ -1032,7 +1037,7 @@ const ShoppingView = ({ list, setList, onAlert }: ShoppingProps) => {
         <input 
           value={n} 
           onChange={e => setN(e.target.value)} 
-          className="flex-1 p-4 rounded-[1.2rem] border-2 border-white bg-white shadow-sm font-bold text-stone-700 focus:border-orange-400 transition-all" 
+          className="flex-1 min-w-0 p-4 rounded-[1.2rem] border-2 border-white bg-white shadow-sm font-bold text-stone-700 focus:border-orange-400 transition-all" 
           placeholder="¿Qué falta en casa?" 
           onKeyDown={e => e.key === 'Enter' && add()} 
         />
@@ -1053,7 +1058,11 @@ const ShoppingView = ({ list, setList, onAlert }: ShoppingProps) => {
               <div className={`w-7 h-7 rounded-full border-2 flex items-center justify-center ${i.checked ? 'bg-teal-500 border-teal-500' : 'border-stone-300 bg-stone-50'}`}>
                 {i.checked && <Check size={16} className="text-white animate-pop-in" strokeWidth={3}/>}
               </div>
-              <span className={`text-[17px] font-bold ${i.checked ? 'line-through text-stone-500' : 'text-stone-800'}`}>{i.name}</span>
+              <span className={`text-[17px] font-bold ${i.checked ? 'line-through text-stone-500' : 'text-stone-800'}`}>{i.name}
+                {!i.checked && (isForbiddenFood(i.name, allergies, diet).length > 0
+                  ? <span className="block mt-1 text-xs font-bold text-rose-700">🚫 No encaja con: {isForbiddenFood(i.name, allergies, diet).join(', ')}</span>
+                  : needsLabelCheck(i.name, allergies) && <LabelCheck />)}
+              </span>
             </div>
           ))
         )}
@@ -1284,7 +1293,7 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
               <button onClick={addCustomAllergy} className="bg-stone-800 text-white px-5 rounded-xl font-bold text-sm shadow-md active:scale-95">Añadir</button>
             </div>
             <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto no-scrollbar pb-4">
-              {Array.from(new Set([...(l.allergies || []), ...DISLIKES_OPTIONS])).map(a => {
+              {Array.from(new Set([...(l.allergies || []), ...ALLERGENS, ...DISLIKES_OPTIONS])).map(a => {
                 const isSel = (l.allergies || []).includes(a as string);
                 return (
                   <button key={a as string} onClick={() => toggleAllergy(a as string)} className={`px-4 py-2.5 rounded-xl font-bold text-xs transition-all active:scale-95 ${isSel ? 'bg-orange-400 text-white shadow-md' : 'bg-stone-50 text-stone-500 hover:bg-stone-100'}`}>
@@ -1635,6 +1644,30 @@ const SubstituteModal = ({ ingredient, dietContext, allergies, diet, onClose }: 
   );
 };
 
+const LabelCheck = () => <span className="block mt-1 text-xs font-bold text-amber-800">⚠️ Mira la etiqueta: puede llevar trazas</span>;
+
+// Nunca dice que un plato sea seguro: la app no puede leer los envases
+const AllergyNotice = ({ recipe, ingredients, allergies, diet }: { recipe: Recipe; ingredients: string[]; allergies: string[]; diet: string }) => {
+  const forbidden = findForbidden({ lunch: { ...recipe, ingredients } }, allergies, diet);
+  const labelled = labelledAllergies(allergies);
+  return (
+    <>
+      {forbidden.length > 0 && (
+        <div role="alert" className="mb-6 px-5 py-4 bg-rose-50 rounded-[1.5rem] border-2 border-rose-300 text-rose-900">
+          <p className="font-black mb-1">🚫 Esta receta no encaja con lo que evitas</p>
+          <p className="text-sm font-medium leading-relaxed">Puede llevar: {forbidden.join(', ')}. No la cocines sin cambiar esos ingredientes.</p>
+        </div>
+      )}
+      {labelled.length > 0 && (
+        <div className="mb-10 px-5 py-4 bg-amber-50 rounded-[1.5rem] border border-amber-200 text-amber-950">
+          <p className="font-black mb-1">⚠️ Alergia: {labelled.join(', ')}</p>
+          <p className="text-sm font-medium leading-relaxed">Lee la etiqueta de todos los ingredientes, sobre todo de los marcados. Descarta los que digan "puede contener" o "trazas", y cocina con superficies y utensilios limpios. La app no puede comprobar los envases.</p>
+        </div>
+      )}
+    </>
+  );
+};
+
 interface RecipeDetailProps { recipe: Recipe; dietContext?: string; allergies: string[]; diet: string; onBack: () => void; onCooked: () => void; onSave: () => void; isSaved: boolean; onAlert: (m: string) => void; }
 const RecipeDetail = ({ recipe, dietContext, allergies, diet, onBack, onCooked, onSave, isSaved, onAlert }: RecipeDetailProps) => {
   const [ingredientToSwap, setIngredientToSwap] = useState('');
@@ -1708,13 +1741,15 @@ const RecipeDetail = ({ recipe, dietContext, allergies, diet, onBack, onCooked, 
         </div>
       )}
       
+      <AllergyNotice recipe={recipe} ingredients={safeIngredients.map(getSafeString)} allergies={allergies} diet={diet} />
+
       <div className="mb-10 bg-white p-6 rounded-[2rem] shadow-[0_5px_20px_rgba(0,0,0,0.03)] border border-stone-100 animate-fade-slide">
         <h3 className="font-black text-2xl mb-6 flex items-center gap-2"><Scale className="text-orange-500"/> Ingredientes</h3>
         <div className="space-y-3">
           {safeIngredients.map((ing: any, i: number) => (
             <div key={i} className="p-4 bg-stone-50/50 rounded-xl font-bold text-sm border border-stone-100 flex items-start gap-3">
               <div className="w-2.5 h-2.5 mt-1 rounded-full bg-teal-500 shrink-0"></div>
-              <span className="flex-1 text-stone-700 leading-snug"><FormattedText text={getSafeString(ing)} /></span>
+              <span className="flex-1 text-stone-700 leading-snug"><FormattedText text={getSafeString(ing)} />{needsLabelCheck(getSafeString(ing), allergies) && <LabelCheck />}</span>
               <button onClick={() => setIngredientToSwap(getSafeString(ing))} className="shrink-0 flex items-center gap-1 text-[11px] uppercase font-black text-stone-500 active:scale-90 transition-all"><RefreshCw size={14}/> Cambiar</button>
             </div>
           ))}
@@ -2090,7 +2125,7 @@ export default function App() {
       <main className="flex-1 overflow-y-auto no-scrollbar pb-32 scroll-smooth">
         {view === 'dashboard' && <DashboardView savings={savings} wasteSaved={wasteSaved} totalItems={ingredients.length} profileName={profile.name} urgentCount={urgentCount} onViewPantry={() => navigateTo('pantry')} streak={streak} onOpenSettings={() => setShowGlobalSettings(true)} />}
         {view === 'pantry' && <PantryView ingredients={ingredients} setIngredients={updatePantry} onAlert={setAlertMessage} />}
-        {view === 'shopping' && <ShoppingView list={shoppingList} setList={updateList} onAlert={setAlertMessage} />}
+        {view === 'shopping' && <ShoppingView list={shoppingList} allergies={profile.allergies} diet={profile.style} setList={updateList} onAlert={setAlertMessage} />}
         {view === 'history' && <HistoryView history={history} onDeleteAll={handleClearHistory} onDeleteRecipe={handleDeleteRecipe} onViewRecipe={(r: Recipe) => { setSelectedRecipe(r); localStorage.setItem('platoplan_selected_recipe', JSON.stringify(r)); navigateTo('recipe-detail'); }} />}
         {view === 'planner' && <PlannerView plan={plan} onReset={() => { setPlan(null); localStorage.removeItem('platoplan_current_plan'); }} loading={loading} loadingStartTime={loadingStartTime} onGenerate={generate} planType={planType} setPlanType={setPlanType} batchConfig={batchConfig} setBatchConfig={setBatchConfig} mode={mode} setMode={setMode} profile={profile} onViewRecipe={(r: Recipe) => { setSelectedRecipe(r); localStorage.setItem('platoplan_selected_recipe', JSON.stringify(r)); navigateTo('recipe-detail'); }} onAddMissingToShoppingList={handleAddMissingToShoppingList} onAlert={setAlertMessage} onOpenSettings={() => setShowGlobalSettings(true)} />}
         
