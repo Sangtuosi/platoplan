@@ -10,8 +10,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
       manifest: {
-        name: 'PlatoPlan',
-        short_name: 'PlatoPlan',
+        name: 'Fogonea',
+        short_name: 'Fogonea',
         description: 'Tu cocina inteligente, sin sobras y con magia.',
         theme_color: '#FDFBF7',
         background_color: '#FDFBF7',

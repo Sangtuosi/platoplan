@@ -10,12 +10,17 @@ import {
   Utensils, PartyPopper, Star, Share2, Trash, Search, 
   ChevronLeft, ThermometerSnowflake, Settings2, X, Loader2, User, AlertCircle, Bell, Camera, Heart, XOctagon, Crown, Video, FileText, Bookmark
 } from 'lucide-react';
+import { APP_NAME, SUPPORT_EMAIL } from './brand';
+import { findForbidden, isForbiddenFood } from './allergens';
 
 // --- 1. CONFIGURACIÓN DE SERVIDORES Y PRODUCCIÓN ---
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || '';
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ''; 
 const POSTHOG_KEY = import.meta.env.VITE_POSTHOG_KEY || '';
 const ONESIGNAL_APP_ID = import.meta.env.VITE_ONESIGNAL_APP_ID || '';
+
+// Hay que mirarlo antes de crear el cliente, que limpia la dirección
+const CAME_FROM_RECOVERY = window.location.hash.includes('type=recovery');
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -24,6 +29,8 @@ if (POSTHOG_KEY) {
     api_host: 'https://eu.i.posthog.com',
     capture_pageview: true,
     autocapture: true,
+    mask_all_text: true, // los botones muestran alergias y dietas
+    disable_session_recording: true,
   });
 }
 
@@ -165,6 +172,7 @@ const LOADING_MESSAGES = [
 
 // --- 5. LÓGICA DE IA CON FALLBACK Y ANTOJOS Y LECTOR DE PDF ---
 
+const EATING_OUT_PRICE = 15; // Euros por persona con los que se compara el ahorro
 const MAX_FILE_BYTES = 3 * 1024 * 1024; // El servidor admite 4,5 MB y en base64 el archivo crece un tercio
 
 const askChef = async (prompt: string, options: { file?: { data: string; mimeType: string }; json?: boolean } = {}): Promise<string> => {
@@ -248,7 +256,7 @@ const generateRealPlan = async (
   planType: 'daily' | 'batch',
   batchConfig: BatchConfig,
   craving: string
-): Promise<MealPlan | null> => {
+): Promise<MealPlan | 'unsafe' | null> => {
   try {
     const urgentIngs = ingredients.filter(i => i.expiryStatus === 'urgent').map(i => i.name).join(", ");
     const availableIngs = ingredients.map(i => i.name).join(", ");
@@ -290,7 +298,17 @@ const generateRealPlan = async (
     const basePrompt = `Chef Experto. PERFIL: ${profile.style}. PAX: ${profile.people}. ALERGIAS Y ALIMENTOS PROHIBIDOS (no los uses nunca, ni sus derivados ni trazas): ${allergiesText}. INGREDIENTES: ${context}. ${taskPrompt} ${commonRules} ${cravingInstruction} ${dietInstruction} \nRecipe format: {"title":"","description":"","health_benefit":"","time":"","calories":0,"ingredients":[""],"steps":[""],"priceEstimate":0,"wasteValue":0}`;
     const fullPrompt = basePrompt + "\n" + jsonSchema;
 
-    const parsed = parseChefJson(await askChef(fullPrompt, { json: true }));
+    // Si el Chef se salta una alergia o la dieta, se le corrige una vez; si insiste, no se enseña el menú
+    let parsed: MealPlan = parseChefJson(await askChef(fullPrompt, { json: true }));
+    let forbidden = findForbidden(parsed, safeAllergies, profile.style);
+    if (forbidden.length > 0) {
+      parsed = parseChefJson(await askChef(`${fullPrompt}\n\nCORRECCIÓN OBLIGATORIA: tu propuesta anterior no respetaba: ${forbidden.join(', ')}. Repite el menú sin ningún ingrediente relacionado.`, { json: true }));
+      forbidden = findForbidden(parsed, safeAllergies, profile.style);
+      if (forbidden.length > 0) {
+        if (POSTHOG_KEY) posthog.capture('plan_rejected_unsafe');
+        return 'unsafe';
+      }
+    }
     if (POSTHOG_KEY) posthog.capture('plan_generated', { mode, planType, days: batchConfig.days, has_craving: !!craving, has_diet: !!profile.dietContext });
     return parsed;
   } catch (error: any) {
@@ -349,19 +367,19 @@ const PaywallModal = ({ onClose, onComingSoon }: { onClose: () => void, onComing
     <div className="fixed inset-0 bg-stone-900/60 backdrop-blur-md flex items-end justify-center p-4 z-[200] animate-in fade-in duration-300">
       <div className="bg-white w-full max-w-md rounded-[2.5rem] p-6 shadow-[0_-20px_60px_rgba(0,0,0,0.3)] animate-in slide-in-from-bottom-8 relative overflow-hidden max-h-[90vh] overflow-y-auto no-scrollbar">
         <div className="absolute top-0 left-0 w-full h-3 bg-gradient-to-r from-amber-300 via-yellow-400 to-orange-400"></div>
-        <button onClick={onClose} className="absolute top-6 right-6 text-stone-400 hover:text-stone-800 bg-stone-50 p-2 rounded-full active:scale-90 transition-all"><X size={20}/></button>
+        <button onClick={onClose} className="absolute top-6 right-6 text-stone-500 hover:text-stone-800 bg-stone-50 p-2 rounded-full active:scale-90 transition-all"><X size={20}/></button>
         
         <div className="text-center mt-4 mb-8">
           <div className="w-16 h-16 bg-gradient-to-br from-yellow-100 to-amber-50 rounded-full flex items-center justify-center mx-auto mb-4 shadow-inner ring-4 ring-yellow-50">
             <Crown size={32} className="text-amber-500 animate-wiggle"/>
           </div>
-          <h2 className="text-2xl font-black text-stone-800 tracking-tight">PlatoPlan <span className="text-amber-500">Premium</span></h2>
+          <h2 className="text-2xl font-black text-stone-800 tracking-tight">{APP_NAME} <span className="text-amber-500">Premium</span></h2>
           <p className="text-stone-500 text-sm font-medium mt-1">Desbloquea todo el poder del Chef</p>
         </div>
 
         <div className="space-y-3 mb-8">
           <div className="relative p-5 rounded-[1.5rem] border-2 border-amber-400 bg-amber-50/30 flex justify-between items-center cursor-pointer transform scale-[1.02] shadow-[0_10px_20px_rgba(251,191,36,0.15)]">
-            <div className="absolute -top-3 left-4 bg-amber-400 text-white text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full shadow-sm">
+            <div className="absolute -top-3 left-4 bg-amber-400 text-white text-[11px] font-black uppercase tracking-widest px-3 py-1 rounded-full shadow-sm">
               Prueba gratis 14 días
             </div>
             <div>
@@ -370,7 +388,7 @@ const PaywallModal = ({ onClose, onComingSoon }: { onClose: () => void, onComing
               <p className="text-amber-600 text-sm font-black mt-0.5">2,49€ <span className="text-xs font-bold text-amber-600/70">/mes</span></p>
             </div>
             <div className="text-right">
-              <h3 className="font-black text-stone-800 text-xl">29,99€ <span className="text-xs font-bold text-stone-400">/año</span></h3>
+              <h3 className="font-black text-stone-800 text-xl">29,99€ <span className="text-xs font-bold text-stone-500">/año</span></h3>
               <div className="mt-2 w-6 h-6 rounded-full bg-amber-400 flex items-center justify-center ml-auto">
                 <Check size={14} className="text-white" strokeWidth={3}/>
               </div>
@@ -380,7 +398,7 @@ const PaywallModal = ({ onClose, onComingSoon }: { onClose: () => void, onComing
           <div className="p-5 rounded-[1.5rem] border border-stone-200 bg-white flex justify-between items-center cursor-pointer hover:border-amber-300 transition-all">
             <div><h3 className="font-black text-stone-800 text-lg">Mensual</h3></div>
             <div className="text-right flex items-center gap-4">
-              <h3 className="font-black text-stone-800 text-xl">3,99€ <span className="text-xs font-bold text-stone-400">/mes</span></h3>
+              <h3 className="font-black text-stone-800 text-xl">3,99€ <span className="text-xs font-bold text-stone-500">/mes</span></h3>
               <div className="w-6 h-6 rounded-full border-2 border-stone-200"></div>
             </div>
           </div>
@@ -389,10 +407,9 @@ const PaywallModal = ({ onClose, onComingSoon }: { onClose: () => void, onComing
         <div className="bg-stone-50 rounded-[1.5rem] p-5 mb-8 border border-stone-100">
           <h4 className="font-black text-stone-800 mb-4 text-sm uppercase tracking-widest">Beneficios Premium</h4>
           <ul className="space-y-3">
-            <li className="flex items-center gap-3 text-sm font-bold text-stone-600"><Sparkles size={16} className="text-amber-500"/> Magia ilimitada sin interrupciones</li>
-            <li className="flex items-center gap-3 text-sm font-bold text-stone-600"><FileText size={16} className="text-amber-500"/> Modo Nutricionista Estricto</li>
-            <li className="flex items-center gap-3 text-sm font-bold text-stone-600"><Camera size={16} className="text-amber-500"/> Escáner de tickets infinito</li>
-            <li className="flex items-center gap-3 text-sm font-bold text-stone-600"><XOctagon size={16} className="text-amber-500"/> Cero anuncios, experiencia fluida</li>
+            <li className="flex items-center gap-3 text-sm font-bold text-stone-600"><Sparkles size={16} className="text-amber-500"/> Más menús con IA cada mes</li>
+            <li className="flex items-center gap-3 text-sm font-bold text-stone-600"><FileText size={16} className="text-amber-500"/> Seguimiento de tu dieta en PDF</li>
+            <li className="flex items-center gap-3 text-sm font-bold text-stone-600"><Camera size={16} className="text-amber-500"/> Más escaneos de fotos y tickets</li>
           </ul>
         </div>
 
@@ -401,11 +418,11 @@ const PaywallModal = ({ onClose, onComingSoon }: { onClose: () => void, onComing
         </button>
 
         <button onClick={onComingSoon} className="w-full py-4 bg-white border-2 border-stone-100 text-stone-500 rounded-[1.5rem] font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-all hover:bg-stone-50">
-          <Video size={18} className="text-stone-400"/> 1 Magia Extra (Ver Anuncio)
+          <Video size={18} className="text-stone-500"/> 1 Magia Extra (Ver Anuncio)
         </button>
 
-        <p className="text-center text-[9px] text-stone-400 font-medium mt-6 px-4 leading-relaxed">
-          Cancela cuando quieras en los ajustes de tu cuenta. Al suscribirte aceptas nuestros Términos y Condiciones.
+        <p className="text-center text-[11px] text-stone-500 font-medium mt-6 px-4 leading-relaxed">
+          Premium todavía no está a la venta. Estos precios son orientativos.
         </p>
       </div>
     </div>
@@ -518,6 +535,14 @@ const AuthView = ({ onAlert }: AuthViewProps) => {
     setLoading(false);
   };
 
+  const handleForgot = async () => {
+    if (!email) return onAlert("Escribe tu correo arriba y vuelve a pulsar. Te mandaré un enlace. ✉️");
+    setLoading(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
+    setLoading(false);
+    onAlert(error ? "No se ha podido enviar el correo. Espera un minuto y prueba otra vez." : "Si hay una cuenta con ese correo, te llegará un enlace para cambiar la contraseña. Mira también en spam. ✉️");
+  };
+
   return (
     <div className="min-h-screen bg-[#FDFBF7] flex flex-col justify-center p-8 animate-in fade-in duration-500">
       <CustomStyles />
@@ -526,7 +551,7 @@ const AuthView = ({ onAlert }: AuthViewProps) => {
           <div className="w-32 h-32 bg-gradient-to-br from-teal-100 to-teal-50 rounded-[2.5rem] flex items-center justify-center mx-auto mb-6 shadow-[0_10px_30px_rgba(20,184,166,0.15)] animate-float rotate-3">
             <ChefHat className="text-teal-600 animate-wiggle transform -rotate-3" size={56}/>
           </div>
-          <h1 className="text-4xl font-black text-stone-800 mb-2 tracking-tight">PlatoPlan</h1>
+          <h1 className="text-4xl font-black text-stone-800 mb-2 tracking-tight">{APP_NAME}</h1>
           <p className="text-stone-500 font-medium text-lg">Tu Asistente de Cocina Personal. 🧑‍🍳</p>
         </div>
         
@@ -552,10 +577,11 @@ const AuthView = ({ onAlert }: AuthViewProps) => {
           >
             {loading ? <Loader2 className="animate-spin" size={24}/> : (isSignUp ? 'Unirse a la tribu ✨' : 'Entrar a la cocina 🍳')}
           </button>
+          {!isSignUp && <button onClick={handleForgot} disabled={loading} className="w-full text-center text-teal-700 font-bold text-sm py-2">¿Olvidaste tu contraseña?</button>}
           
           <div className="relative flex py-4 items-center">
             <div className="flex-grow border-t border-stone-200"></div>
-            <span className="flex-shrink-0 mx-4 text-stone-400 text-xs font-bold uppercase tracking-widest">O entra con</span>
+            <span className="flex-shrink-0 mx-4 text-stone-500 text-xs font-bold uppercase tracking-widest">O entra con</span>
             <div className="flex-grow border-t border-stone-200"></div>
           </div>
 
@@ -570,21 +596,59 @@ const AuthView = ({ onAlert }: AuthViewProps) => {
             </button>
           </div>
           
-          <p onClick={() => setIsSignUp(!isSignUp)} className="text-center text-stone-400 font-bold text-sm cursor-pointer mt-6 hover:text-stone-600 transition-colors">
+          <p onClick={() => setIsSignUp(!isSignUp)} className="text-center text-stone-500 font-bold text-sm cursor-pointer mt-6 hover:text-stone-600 transition-colors">
             {isSignUp ? '¿Ya tienes cuenta? Inicia sesión aquí 👇' : '¿Eres nuevo? Crea tu cuenta con Email 🎁'}
           </p>
+          <p className="text-center text-xs text-stone-500 mt-4"><a href="/privacidad" className="underline">Privacidad</a> · <a href="/terminos" className="underline">Términos</a></p>
         </div>
       </div>
     </div>
   );
 };
 
-interface OnboardingProps { profile: UserProfile; onComplete: (profile: UserProfile) => void; }
+const HEALTH_CONSENT_TEXT = "Acepto que mi dieta y mis alergias se envíen a la inteligencia artificial de Google para crear mis menús.";
+
+const HealthConsentModal = ({ onAccept, onClose }: { onAccept: () => void; onClose: () => void }) => (
+  <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-sm flex items-end justify-center p-4 z-[200] animate-in fade-in duration-300">
+    <div role="dialog" aria-modal="true" aria-label="Permiso para usar tu dieta y tus alergias" className="bg-white w-full max-w-md rounded-[2rem] p-6 shadow-2xl">
+      <h2 className="text-2xl font-black text-stone-800 mb-3">Necesito tu permiso</h2>
+      <p className="text-stone-600 font-medium leading-relaxed mb-2">{HEALTH_CONSENT_TEXT}</p>
+      <p className="text-stone-500 text-sm leading-relaxed mb-6">Puedes retirarlo en Ajustes. Sin permiso no se pueden crear menús. <a href="/privacidad" target="_blank" className="text-teal-700 underline">Privacidad</a></p>
+      <button onClick={onAccept} className="w-full py-4 bg-stone-900 text-white rounded-[1.2rem] font-black active:scale-95 mb-3">Acepto</button>
+      <button onClick={onClose} className="w-full py-4 bg-stone-50 text-stone-600 rounded-[1.2rem] font-bold active:scale-95">Ahora no</button>
+    </div>
+  </div>
+);
+
+const NewPasswordView = ({ onDone, onAlert }: { onDone: () => void; onAlert: (msg: string) => void }) => {
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const save = async () => {
+    if (password.length < 8) return onAlert("Pon al menos 8 caracteres. 🔑");
+    setLoading(true);
+    const { error } = await supabase.auth.updateUser({ password });
+    setLoading(false);
+    if (error) return onAlert("No se ha podido cambiar. Pide otro enlace desde \"¿Olvidaste tu contraseña?\".");
+    onAlert("¡Contraseña cambiada! 🔑");
+    onDone();
+  };
+  return (
+    <div className="min-h-screen bg-[#FDFBF7] flex flex-col justify-center p-8 max-w-md mx-auto">
+      <h1 className="text-3xl font-black text-stone-800 mb-2">Elige una contraseña nueva</h1>
+      <p className="text-stone-500 font-medium mb-6">Al menos 8 caracteres.</p>
+      <input type="password" autoComplete="new-password" aria-label="Contraseña nueva" value={password} onChange={e => setPassword(e.target.value)} className="w-full p-5 rounded-[1.5rem] border-2 border-stone-200 bg-white outline-none focus:border-teal-400 font-bold text-stone-800 mb-4" />
+      <button onClick={save} disabled={loading} className="w-full py-5 bg-stone-900 text-white rounded-[1.5rem] font-black text-lg active:scale-95 flex justify-center">{loading ? <Loader2 className="animate-spin" size={24}/> : 'Guardar contraseña'}</button>
+    </div>
+  );
+};
+
+interface OnboardingProps { profile: UserProfile; onComplete: (profile: UserProfile, healthConsent: boolean) => void; }
 const OnboardingView = ({ profile, onComplete }: OnboardingProps) => {
   const [step, setStep] = useState(0); 
   const [style, setStyle] = useState(profile.style);
   const [avoided, setAvoided] = useState<string[]>(profile.allergies);
   const [customFood, setCustomFood] = useState('');
+  const [healthConsent, setHealthConsent] = useState(false);
 
   const toggleFood = (food: string) => setAvoided(avoided.includes(food) ? avoided.filter(f => f !== food) : [...avoided, food]);
   const withCustomFood = () => {
@@ -608,7 +672,7 @@ const OnboardingView = ({ profile, onComplete }: OnboardingProps) => {
       <CustomStyles />
       {step > 0 && (
         <div className="flex items-center mb-6 pt-4">
-          <button onClick={() => setStep(step - 1)} className="text-stone-400 font-bold flex items-center gap-1 hover:text-stone-600 transition-colors">
+          <button onClick={() => setStep(step - 1)} className="text-stone-500 font-bold flex items-center gap-1 hover:text-stone-600 transition-colors">
             <ChevronLeft size={20}/> Atrás
           </button>
         </div>
@@ -664,7 +728,11 @@ const OnboardingView = ({ profile, onComplete }: OnboardingProps) => {
               ))}
             </div>
             <p className="text-xs text-stone-500 font-medium mb-6 leading-relaxed">Las recetas las crea una inteligencia artificial y puede equivocarse. Si tienes una alergia, revisa siempre los ingredientes y las etiquetas.</p>
-            <button onClick={() => onComplete({ ...profile, style, allergies: withCustomFood() })} className="w-full py-5 bg-[#5CB82C] text-white rounded-[1.2rem] font-bold text-lg shadow-lg active:scale-95 transition-all">¡Empezar a Cocinar! 🍳</button>
+            <label className="flex gap-3 items-start text-sm text-stone-600 font-medium mb-6 leading-relaxed">
+              <input type="checkbox" checked={healthConsent} onChange={e => setHealthConsent(e.target.checked)} className="mt-1 w-5 h-5 shrink-0 accent-teal-600"/>
+              <span>{HEALTH_CONSENT_TEXT} <a href="/privacidad" target="_blank" className="text-teal-700 underline">Privacidad</a></span>
+            </label>
+            <button onClick={() => onComplete({ ...profile, style, allergies: withCustomFood() }, healthConsent)} className="w-full py-5 bg-[#5CB82C] text-white rounded-[1.2rem] font-bold text-lg shadow-lg active:scale-95 transition-all">¡Empezar a Cocinar! 🍳</button>
           </div>
         )}
       </div>
@@ -722,13 +790,13 @@ const DashboardView = ({ savings, wasteSaved, totalItems, urgentCount, onViewPan
       <div className="flex justify-between items-start mb-8">
         <div>
           <h1 className="text-3xl font-black text-stone-800 tracking-tight">¡Hola, Chef! 👋</h1>
-          <p className="text-stone-400 text-sm font-bold mt-1">{randomGreeting}</p>
+          <p className="text-stone-500 text-sm font-bold mt-1">{randomGreeting}</p>
         </div>
         <div className="flex flex-col items-end gap-2">
            <div onClick={onOpenSettings} className="bg-white w-12 h-12 rounded-[1rem] shadow-[0_5px_15px_rgba(0,0,0,0.05)] border border-stone-100 flex items-center justify-center cursor-pointer active:scale-90 transition-transform">
              <Settings2 className="text-teal-500" size={24} />
            </div>
-           <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-stone-100 shadow-sm ${streak > 0 ? 'bg-orange-50 text-orange-600' : 'bg-stone-50 text-stone-400'}`}>
+           <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-stone-100 shadow-sm ${streak > 0 ? 'bg-orange-50 text-orange-600' : 'bg-stone-50 text-stone-500'}`}>
               <Flame size={16} className={streak > 0 ? 'animate-pulse' : ''} />
               <span className="font-black text-sm">{streak} Días</span>
            </div>
@@ -738,7 +806,7 @@ const DashboardView = ({ savings, wasteSaved, totalItems, urgentCount, onViewPan
       <div className="bg-white p-6 rounded-[2rem] border border-stone-100 shadow-[0_8px_30px_rgba(0,0,0,0.03)] mb-6 hover:shadow-[0_8px_30px_rgba(0,0,0,0.06)] transition-shadow">
         <div className="flex justify-between items-end mb-4">
           <div>
-            <span className="text-[10px] font-black text-stone-300 uppercase tracking-widest block mb-1">Tu Nivel Culinario</span>
+            <span className="text-[11px] font-black text-stone-300 uppercase tracking-widest block mb-1">Tu Nivel Culinario</span>
             <h3 className={`text-xl font-black ${level.color} flex items-center gap-2`}>{level.icon} {level.name}</h3>
           </div>
           <span className="text-xs font-black text-stone-500 bg-stone-50 px-3 py-1.5 rounded-xl border border-stone-100">{savings.toFixed(0)}€ / {level.next}€</span>
@@ -758,19 +826,19 @@ const DashboardView = ({ savings, wasteSaved, totalItems, urgentCount, onViewPan
             <h2 className="text-6xl font-black tracking-tighter drop-shadow-md">{savings.toFixed(0)}</h2>
             <span className="text-2xl font-bold text-orange-400">€</span>
           </div>
-          <p className="text-stone-400 text-[10px] font-bold mt-3 uppercase tracking-widest opacity-70">*Ahorrado vs comer fuera</p>
+          <p className="text-stone-300 text-[11px] font-bold mt-3 uppercase tracking-widest">*Estimado frente a comer fuera ({EATING_OUT_PRICE}€ por persona)</p>
         </div>
         
         <div className="bg-gradient-to-br from-teal-50 to-white p-5 rounded-[2rem] border border-teal-100 shadow-[0_5px_20px_rgba(20,184,166,0.05)] text-center flex flex-col justify-center hover:-translate-y-1 transition-transform duration-300">
-          <p className="text-teal-600/80 text-[10px] font-black uppercase tracking-widest mb-1.5 leading-tight">Magia Anti-Sobras</p>
+          <p className="text-teal-600/80 text-[11px] font-black uppercase tracking-widest mb-1.5 leading-tight">Magia Anti-Sobras</p>
           <h4 className="text-3xl font-black text-teal-800 drop-shadow-sm">{wasteSaved.toFixed(0)}€</h4>
-          <p className="text-teal-600/50 text-[9px] font-bold mt-2 uppercase tracking-widest">*Salvado de la basura 🦸‍♂️</p>
+          <p className="text-teal-600/50 text-[11px] font-bold mt-2 uppercase tracking-widest">*Estimación de la IA 🦸‍♂️</p>
         </div>
         
         <div className="bg-gradient-to-br from-orange-50 to-white p-5 rounded-[2rem] border border-orange-100 shadow-[0_5px_20px_rgba(249,115,22,0.05)] text-center flex flex-col justify-center hover:-translate-y-1 transition-transform duration-300">
-          <p className="text-orange-600/80 text-[10px] font-black uppercase tracking-widest mb-1.5 leading-tight">Ingredientes</p>
+          <p className="text-orange-600/80 text-[11px] font-black uppercase tracking-widest mb-1.5 leading-tight">Ingredientes</p>
           <h4 className="text-3xl font-black text-orange-800 drop-shadow-sm">{totalItems}</h4>
-          <p className="text-orange-600/50 text-[9px] font-bold mt-2 uppercase tracking-widest">*Listos para el show 🎨</p>
+          <p className="text-orange-600/50 text-[11px] font-bold mt-2 uppercase tracking-widest">*Listos para el show 🎨</p>
         </div>
       </div>
     </div>
@@ -835,7 +903,7 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
   return (
     <div className="p-6 pt-10 pb-32 animate-in fade-in bg-[#FDFBF7] min-h-full">
       <h1 className="text-3xl font-black mb-2 text-stone-800">Tu Neverita 🧊</h1>
-      <p className="text-stone-400 text-sm mb-6 font-medium italic">{randomPhrase}</p>
+      <p className="text-stone-500 text-sm mb-6 font-medium italic">{randomPhrase}</p>
       
       <input 
         type="file" 
@@ -880,7 +948,7 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
       <div className="space-y-3">
         {ingredients.length === 0 && (
           <div className="text-center py-10 opacity-40 animate-pulse">
-            <Utensils size={48} className="mx-auto mb-4 text-stone-400"/>
+            <Utensils size={48} className="mx-auto mb-4 text-stone-500"/>
             <p className="font-bold text-lg text-stone-600">Todo vacío</p>
           </div>
         )}
@@ -892,7 +960,7 @@ const PantryView = ({ ingredients, setIngredients, onAlert }: PantryProps) => {
               <span className="font-bold capitalize text-stone-800 text-[17px]">{i.name}</span>
             </div>
             <div className="flex items-center gap-2">
-              <button onClick={() => toggleStatus(i.id)} className={`text-[10px] font-black px-3 py-2 rounded-xl uppercase tracking-widest active:scale-95 ${i.expiryStatus === 'urgent' ? 'bg-rose-50 text-rose-600' : i.expiryStatus === 'soon' ? 'bg-amber-50 text-amber-600' : 'bg-teal-50 text-teal-600'}`}>
+              <button onClick={() => toggleStatus(i.id)} className={`text-[11px] font-black px-3 py-2 rounded-xl uppercase tracking-widest active:scale-95 ${i.expiryStatus === 'urgent' ? 'bg-rose-50 text-rose-600' : i.expiryStatus === 'soon' ? 'bg-amber-50 text-amber-600' : 'bg-teal-50 text-teal-600'}`}>
                 {i.expiryStatus === 'urgent' ? '¡SÁLVAME! 🆘' : i.expiryStatus === 'soon' ? 'PRONTITO ⏰' : 'FRESQUÍSIMO ✨'}
               </button>
               <button onClick={() => setIngredients(ingredients.filter((x: any) => x.id !== i.id))} className="text-stone-300 hover:text-rose-500 p-2 bg-stone-50 rounded-xl active:scale-90">
@@ -922,7 +990,7 @@ const ShoppingView = ({ list, setList, onAlert }: ShoppingProps) => {
   };
   
   const share = () => {
-    const txt = "🛒 Lista PlatoPlan\n\n" + list.map((i: any) => `${i.checked ? '✅' : '⬜'} ${i.name}`).join('\n');
+    const txt = `🛒 Lista ${APP_NAME}\n\n` + list.map((i: any) => `${i.checked ? '✅' : '⬜'} ${i.name}`).join('\n');
     if (navigator.share) {
       navigator.share({ title: 'Lista de Compra', text: txt }).catch(console.error);
     } else {
@@ -963,7 +1031,7 @@ const ShoppingView = ({ list, setList, onAlert }: ShoppingProps) => {
       <div className="space-y-3">
         {list.length === 0 ? (
           <div className="text-center py-24 opacity-40">
-            <ShoppingCart size={56} className="mx-auto mb-4 text-stone-400"/>
+            <ShoppingCart size={56} className="mx-auto mb-4 text-stone-500"/>
             <p className="font-bold text-lg text-stone-600">Todo comprado.</p>
           </div>
         ) : (
@@ -972,7 +1040,7 @@ const ShoppingView = ({ list, setList, onAlert }: ShoppingProps) => {
               <div className={`w-7 h-7 rounded-full border-2 flex items-center justify-center ${i.checked ? 'bg-teal-500 border-teal-500' : 'border-stone-300 bg-stone-50'}`}>
                 {i.checked && <Check size={16} className="text-white animate-pop-in" strokeWidth={3}/>}
               </div>
-              <span className={`text-[17px] font-bold ${i.checked ? 'line-through text-stone-400' : 'text-stone-800'}`}>{i.name}</span>
+              <span className={`text-[17px] font-bold ${i.checked ? 'line-through text-stone-500' : 'text-stone-800'}`}>{i.name}</span>
             </div>
           ))
         )}
@@ -997,7 +1065,7 @@ const HistoryView = ({ history, onDeleteAll, onDeleteRecipe, onViewRecipe }: His
       <div className="flex justify-between items-center mb-6">
         <div>
           <h1 className="text-3xl font-black text-stone-800">Tu Recetario 📖</h1>
-          <p className="text-stone-400 text-sm font-medium italic mt-1">El libro de hechizos del Chef.</p>
+          <p className="text-stone-500 text-sm font-medium italic mt-1">El libro de hechizos del Chef.</p>
         </div>
         {history.length > 0 && (
           <button onClick={onDeleteAll} className="text-rose-400 p-3 bg-white rounded-xl shadow-sm border border-stone-100 hover:bg-rose-50 transition-colors active:scale-90">
@@ -1008,21 +1076,21 @@ const HistoryView = ({ history, onDeleteAll, onDeleteRecipe, onViewRecipe }: His
 
       {history.length > 0 && (
         <div className="relative mb-8 shadow-sm group">
-          <Search className="absolute left-5 top-5 text-stone-400 transition-colors group-focus-within:text-teal-500" size={20}/>
+          <Search className="absolute left-5 top-5 text-stone-500 transition-colors group-focus-within:text-teal-500" size={20}/>
           <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar esa receta tan rica..." className="w-full p-4 pl-14 bg-white border-2 border-transparent shadow-sm rounded-[1.5rem] outline-none font-bold text-stone-700 focus:border-teal-400 transition-all" />
         </div>
       )}
       
       {filtered.length === 0 ? (
         <div className="text-center py-24 opacity-40">
-          <Star size={56} className="mx-auto mb-4 text-stone-400"/>
+          <Star size={56} className="mx-auto mb-4 text-stone-500"/>
           <p className="font-bold text-lg text-stone-600">Sin magia guardada.</p>
         </div>
       ) : (
         <div className="space-y-4">
           {filtered.length > 0 && !search && (
              <div className="mb-6">
-               <span className="text-[10px] font-black text-teal-600 uppercase tracking-widest mb-2 block ml-2">Tu última obra maestra ✨</span>
+               <span className="text-[11px] font-black text-teal-600 uppercase tracking-widest mb-2 block ml-2">Tu última obra maestra ✨</span>
                <div onClick={() => onViewRecipe(filtered[0])} className="bg-gradient-to-br from-stone-900 to-stone-800 text-white p-6 rounded-[2rem] shadow-lg relative overflow-hidden group cursor-pointer active:scale-[0.98]">
                  <div className="absolute -right-4 -top-4 text-8xl opacity-20 group-hover:scale-110 transition-transform duration-500">
                    {getEmojiForRecipe(filtered[0].title)}
@@ -1050,7 +1118,7 @@ const HistoryView = ({ history, onDeleteAll, onDeleteRecipe, onViewRecipe }: His
                   </div>
                   <div className="flex-1 pr-2 min-w-0">
                     <h3 className="text-base font-black text-stone-800 leading-tight mb-1 group-hover:text-teal-600 transition-colors">{r.title}</h3>
-                    <p className="text-xs text-stone-400 font-bold flex items-center gap-1">
+                    <p className="text-xs text-stone-500 font-bold flex items-center gap-1">
                       <Clock size={12}/> {r.time} • <Leaf size={12} className="text-teal-400 ml-1"/> +{r.wasteValue}€
                     </p>
                   </div>
@@ -1067,8 +1135,8 @@ const HistoryView = ({ history, onDeleteAll, onDeleteRecipe, onViewRecipe }: His
   );
 };
 
-interface TribeSettingsProps { profile: UserProfile; setProfile: (p: UserProfile) => void; onClose: () => void; onLogout: () => void; onAlert: (m:string)=>void; onOpenPaywall: () => void; }
-const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpenPaywall }: TribeSettingsProps) => {
+interface TribeSettingsProps { profile: UserProfile; setProfile: (p: UserProfile) => void; onClose: () => void; onLogout: () => void; onAlert: (m:string)=>void; onOpenPaywall: () => void; onDeleteAccount: () => void; hasHealthConsent: boolean; onAskConsent: () => void; onWithdrawConsent: () => void; }
+const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpenPaywall, onDeleteAccount, hasHealthConsent, onAskConsent, onWithdrawConsent }: TribeSettingsProps) => {
   const [l, setL] = useState(profile);
   const [customAllergy, setCustomAllergy] = useState('');
   const [pushGranted, setPushGranted] = useState(false);
@@ -1134,7 +1202,7 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
     <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-md flex items-end justify-center p-4 z-[100] animate-in fade-in duration-300">
       <div className="bg-white w-full max-w-md rounded-[3rem] p-8 shadow-[0_-20px_60px_rgba(0,0,0,0.2)] animate-in slide-in-from-bottom-8 border-t border-white/50 relative overflow-hidden max-h-[90vh] overflow-y-auto no-scrollbar">
         <div className="w-16 h-1.5 bg-stone-300/50 rounded-full mx-auto mb-6"></div>
-        <button onClick={onClose} className="absolute top-6 right-6 text-stone-400 hover:text-stone-800 bg-stone-50 p-2 rounded-full active:scale-90"><X size={20}/></button>
+        <button onClick={onClose} className="absolute top-6 right-6 text-stone-500 hover:text-stone-800 bg-stone-50 p-2 rounded-full active:scale-90"><X size={20}/></button>
         <h2 className="text-2xl font-black text-stone-800 mb-6 flex items-center gap-2"><Settings2 className="text-teal-500"/> Ajustes Globales</h2>
         
         <button onClick={onOpenPaywall} className="w-full mb-8 py-5 bg-gradient-to-r from-amber-400 to-orange-500 text-white rounded-[1.5rem] font-black text-lg shadow-[0_10px_25px_rgba(245,158,11,0.4)] active:scale-95 transition-all flex justify-center items-center gap-2">
@@ -1153,7 +1221,7 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
                  <p className="text-xs text-teal-800 font-medium mb-4 line-clamp-3 leading-relaxed border-l-2 border-teal-300 pl-3">
                    {l.dietContext}
                  </p>
-                 <button onClick={() => setL({...l, dietContext: undefined})} className="text-[10px] font-black uppercase tracking-widest text-rose-500 bg-rose-50 px-3 py-1.5 rounded-lg active:scale-95">Borrar Dieta</button>
+                 <button onClick={() => setL({...l, dietContext: undefined})} className="text-[11px] font-black uppercase tracking-widest text-rose-500 bg-rose-50 px-3 py-1.5 rounded-lg active:scale-95">Borrar Dieta</button>
                </div>
             ) : (
                <div className="relative z-10">
@@ -1161,7 +1229,7 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
                    Sube el PDF de tu nutricionista. El Chef lo leerá y adaptará todo el Batch Cooking a tus calorías exactas.
                  </p>
                  <input type="file" accept=".pdf" id="diet-upload" className="hidden" onChange={handleDietUpload} />
-                 <label htmlFor="diet-upload" className="bg-teal-500 text-white px-4 py-2.5 rounded-xl font-bold text-xs shadow-md active:scale-95 cursor-pointer flex items-center justify-center gap-2 w-fit">
+                 <label htmlFor="diet-upload" onClick={e => { if (!hasHealthConsent) { e.preventDefault(); onAskConsent(); } }} className="bg-teal-500 text-white px-4 py-2.5 rounded-xl font-bold text-xs shadow-md active:scale-95 cursor-pointer flex items-center justify-center gap-2 w-fit">
                    <Plus size={16} /> Subir Dieta PDF
                  </label>
                </div>
@@ -1169,7 +1237,7 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
           </div>
 
           <div>
-            <label className="text-[10px] font-black text-stone-400 uppercase tracking-widest mb-3 block">Comensales y Edades</label>
+            <label className="text-[11px] font-black text-stone-500 uppercase tracking-widest mb-3 block">Comensales y Edades</label>
             <div className="flex gap-4 items-center mb-4 bg-stone-50 p-2 rounded-[1.5rem] w-fit border border-stone-100">
               <button onClick={() => setL({ ...l, people: Math.max(1, l.people - 1) })} className="w-12 h-12 rounded-[1rem] bg-white shadow-sm font-black text-xl text-stone-600 active:scale-90">-</button>
               <span className="text-2xl font-black text-stone-800 w-8 text-center">{l.people}</span>
@@ -1180,13 +1248,13 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
           
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="text-[10px] font-black text-stone-400 uppercase tracking-widest mb-2 block">Dieta</label>
+              <label className="text-[11px] font-black text-stone-500 uppercase tracking-widest mb-2 block">Dieta</label>
               <select value={l.style} onChange={e => setL({ ...l, style: e.target.value })} className="w-full p-4 bg-white rounded-xl font-bold border border-stone-200 outline-none focus:border-teal-400 text-stone-700 text-sm shadow-sm">
                 {DIET_OPTIONS.map(d => <option key={d.id} value={d.id}>{d.id}</option>)}
               </select>
             </div>
             <div>
-              <label className="text-[10px] font-black text-stone-400 uppercase tracking-widest mb-2 block">Robot</label>
+              <label className="text-[11px] font-black text-stone-500 uppercase tracking-widest mb-2 block">Robot</label>
               <select value={l.robot} onChange={e => setL({ ...l, robot: e.target.value })} className="w-full p-4 bg-white rounded-xl font-bold border border-stone-200 outline-none focus:border-teal-400 text-stone-700 text-sm shadow-sm">
                 {ROBOT_OPTIONS.map(r => <option key={r} value={r}>{r}</option>)}
               </select>
@@ -1194,7 +1262,7 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
           </div>
 
           <div>
-            <label className="text-[10px] font-black text-stone-400 uppercase tracking-widest mb-3 flex justify-between">
+            <label className="text-[11px] font-black text-stone-500 uppercase tracking-widest mb-3 flex justify-between">
               <span>Alergias / Odios</span>
               <span className="bg-orange-100 text-orange-600 px-2 py-0.5 rounded-md">{Array.isArray(l.allergies) ? l.allergies.length : 0} Activas</span>
             </label>
@@ -1218,10 +1286,13 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
             {!pushGranted ? (
               <button onClick={requestNotifications} className="w-full py-4 bg-teal-50 text-teal-600 rounded-[1.2rem] font-bold text-sm flex justify-center items-center gap-2 active:scale-95"><Bell size={18}/> Avisadme de caducidades</button>
             ) : (
-              <div className="w-full py-4 bg-stone-50 text-stone-400 rounded-[1.2rem] font-bold text-sm flex justify-center items-center gap-2 border border-stone-100"><CheckCircle2 size={18} className="text-teal-500"/> Avisos activos</div>
+              <div className="w-full py-4 bg-stone-50 text-stone-500 rounded-[1.2rem] font-bold text-sm flex justify-center items-center gap-2 border border-stone-100"><CheckCircle2 size={18} className="text-teal-500"/> Avisos activos</div>
             )}
             <button onClick={() => { setProfile(l); onClose(); }} className="w-full py-5 bg-stone-900 text-white rounded-[1.2rem] font-black text-lg shadow-lg active:scale-95 flex justify-center items-center gap-2"><Save size={20}/> Guardar Cambios</button>
             <button onClick={onLogout} className="w-full py-4 text-rose-500 bg-rose-50 rounded-[1.2rem] font-bold text-xs uppercase tracking-widest flex justify-center items-center gap-2 active:scale-95"><User size={16}/> Cerrar Sesión</button>
+            {hasHealthConsent && <button onClick={onWithdrawConsent} className="w-full py-2 text-stone-500 font-bold text-xs underline">Retirar mi permiso para usar dieta y alergias</button>}
+            <button onClick={onDeleteAccount} className="w-full py-2 text-rose-600 font-bold text-xs underline">Eliminar mi cuenta</button>
+            <p className="text-center text-xs text-stone-500"><a href="/privacidad" className="underline">Privacidad</a> · <a href="/terminos" className="underline">Términos</a></p>
           </div>
         </div>
       </div>
@@ -1265,7 +1336,7 @@ const PlannerView = ({ plan, onReset, loading, loadingStartTime, onGenerate, pla
     return (
       <div className={`bg-white p-8 rounded-[2.5rem] border border-stone-100 shadow-[0_20px_50px_rgba(0,0,0,0.08)] relative overflow-hidden flex flex-col items-center text-center ${animationClass}`}>
         <div className="w-24 h-24 bg-stone-50 rounded-full flex items-center justify-center text-5xl mb-6 shadow-inner">{getEmojiForRecipe(r.title)}</div>
-        <span className="text-[10px] font-black text-stone-300 uppercase tracking-[0.2em] mb-2">{title} Propuesta</span>
+        <span className="text-[11px] font-black text-stone-300 uppercase tracking-[0.2em] mb-2">{title} Propuesta</span>
         <h3 className="text-3xl font-black text-stone-800 leading-tight mb-4">{r.title}</h3>
         
         <div className="flex gap-3 mb-4 justify-center w-full">
@@ -1305,7 +1376,7 @@ const PlannerView = ({ plan, onReset, loading, loadingStartTime, onGenerate, pla
           {profile.dietContext && <div className="absolute top-0 right-0 w-2 h-full bg-teal-400"></div>}
           <div className="flex justify-between items-center mb-2">
             <span className="text-xs font-black text-teal-600 bg-teal-50 px-3 py-1 rounded-lg uppercase tracking-widest">Paso 1</span>
-            <button onClick={onOpenSettings} className="text-xs font-bold text-stone-400 underline hover:text-stone-600">Editar Ajustes</button>
+            <button onClick={onOpenSettings} className="text-xs font-bold text-stone-500 underline hover:text-stone-600">Editar Ajustes</button>
           </div>
           <h3 className="font-black text-stone-800 mb-1">¿Para quién cocinamos?</h3>
           <p className="text-sm text-stone-500 font-medium capitalize mb-2">{profile.people} personas • Dieta {profile.style}</p>
@@ -1333,7 +1404,7 @@ const PlannerView = ({ plan, onReset, loading, loadingStartTime, onGenerate, pla
             <button onClick={() => setPlanType('daily')} className={`flex-1 py-4 text-sm font-black rounded-[1.2rem] transition-all duration-300 ${planType === 'daily' ? 'bg-white text-stone-900 shadow-md' : 'text-stone-500 hover:text-stone-700'}`}>Menú del día</button>
             <button onClick={() => setPlanType('batch')} className={`flex-1 py-3 text-sm font-black rounded-[1.2rem] flex flex-col items-center justify-center transition-all duration-300 ${planType === 'batch' ? 'bg-white text-stone-900 shadow-md' : 'text-stone-500 hover:text-stone-700'}`}>
               <span className="flex items-center gap-2"><CalendarDays size={16}/> Batchcooking</span>
-              <span className={`text-[10px] font-bold mt-0.5 ${planType === 'batch' ? 'opacity-50' : 'opacity-40'}`}>(Toda la semana)</span>
+              <span className={`text-[11px] font-bold mt-0.5 ${planType === 'batch' ? 'opacity-50' : 'opacity-40'}`}>(Toda la semana)</span>
             </button>
           </div>
 
@@ -1363,11 +1434,11 @@ const PlannerView = ({ plan, onReset, loading, loadingStartTime, onGenerate, pla
           <div className="flex gap-3 mb-8">
             <button onClick={() => setMode('aprovechamiento')} className={`flex-1 py-4 text-xs font-black rounded-[1.5rem] border-2 flex flex-col items-center justify-center gap-1 active:scale-95 transition-all duration-300 ${mode === 'aprovechamiento' ? 'bg-teal-50 border-teal-300 text-teal-800 shadow-sm' : 'bg-white border-stone-100 text-stone-500 hover:bg-stone-50'}`}>
               <span className="flex items-center gap-1.5 text-sm"><Leaf size={20} className={mode === 'aprovechamiento' ? 'animate-wiggle' : ''}/> CERO SOBRAS</span>
-              <span className="text-[10px] font-bold opacity-60">Usa solo lo de tu nevera</span>
+              <span className="text-[11px] font-bold opacity-60">Usa solo lo de tu nevera</span>
             </button>
             <button onClick={() => setMode('chef')} className={`flex-1 py-4 text-xs font-black rounded-[1.5rem] border-2 flex flex-col items-center justify-center gap-1 active:scale-95 transition-all duration-300 ${mode === 'chef' ? 'bg-orange-50 border-orange-300 text-orange-800 shadow-sm' : 'bg-white border-stone-100 text-stone-500 hover:bg-stone-50'}`}>
               <span className="flex items-center gap-1.5 text-sm"><Sparkles size={20} className={mode === 'chef' ? 'animate-pulse' : ''}/> MODO CHEF</span>
-              <span className="text-[10px] font-bold opacity-60">El Chef crea libremente</span>
+              <span className="text-[11px] font-bold opacity-60">El Chef crea libremente</span>
             </button>
           </div>
 
@@ -1377,7 +1448,7 @@ const PlannerView = ({ plan, onReset, loading, loadingStartTime, onGenerate, pla
                <h3 className="font-black text-stone-800">¿Tienes algún antojo? 🤤</h3>
             </div>
             <div className="relative group">
-              <Search className="absolute left-5 top-5 text-stone-400 group-focus-within:text-teal-500 transition-colors" size={20}/>
+              <Search className="absolute left-5 top-5 text-stone-500 group-focus-within:text-teal-500 transition-colors" size={20}/>
               <input 
                 value={craving} 
                 onChange={e => setCraving(e.target.value)} 
@@ -1436,20 +1507,20 @@ const PlannerView = ({ plan, onReset, loading, loadingStartTime, onGenerate, pla
                         <div onClick={() => onViewRecipe(day.lunch)} className="bg-stone-50 p-4 rounded-[1.5rem] flex items-center gap-4 cursor-pointer hover:bg-white border border-transparent hover:border-stone-100 active:scale-[0.98] group transition-all">
                            <div className="w-12 h-12 bg-white rounded-full flex items-center justify-center text-2xl shadow-sm">{getEmojiForRecipe(day.lunch.title)}</div>
                           <div className="flex-1 pr-2">
-                            <span className="text-[10px] font-black text-stone-400 uppercase tracking-widest block mb-0.5">Comida</span>
+                            <span className="text-[11px] font-black text-stone-500 uppercase tracking-widest block mb-0.5">Comida</span>
                             <h4 className="font-black text-stone-800 text-base leading-tight group-hover:text-teal-600 transition-colors pr-2 pb-1">{day.lunch.title}</h4>
                           </div>
-                          <div className="bg-white p-2 rounded-full shadow-sm shrink-0 group-hover:bg-teal-50 transition-colors"><ChevronRight size={18} className="text-stone-400 group-hover:text-teal-600"/></div>
+                          <div className="bg-white p-2 rounded-full shadow-sm shrink-0 group-hover:bg-teal-50 transition-colors"><ChevronRight size={18} className="text-stone-500 group-hover:text-teal-600"/></div>
                         </div>
                       )}
                       {day.dinner && day.dinner.title && (
                         <div onClick={() => onViewRecipe(day.dinner)} className="bg-stone-50 p-4 rounded-[1.5rem] flex items-center gap-4 cursor-pointer hover:bg-white border border-transparent hover:border-stone-100 active:scale-[0.98] group transition-all">
                            <div className="w-12 h-12 bg-white rounded-full flex items-center justify-center text-2xl shadow-sm">{getEmojiForRecipe(day.dinner.title)}</div>
                           <div className="flex-1 pr-2">
-                            <span className="text-[10px] font-black text-stone-400 uppercase tracking-widest block mb-0.5">Cena</span>
+                            <span className="text-[11px] font-black text-stone-500 uppercase tracking-widest block mb-0.5">Cena</span>
                             <h4 className="font-black text-stone-800 text-base leading-tight group-hover:text-teal-600 transition-colors pr-2 pb-1">{day.dinner.title}</h4>
                           </div>
-                          <div className="bg-white p-2 rounded-full shadow-sm shrink-0 group-hover:bg-teal-50 transition-colors"><ChevronRight size={18} className="text-stone-400 group-hover:text-teal-600"/></div>
+                          <div className="bg-white p-2 rounded-full shadow-sm shrink-0 group-hover:bg-teal-50 transition-colors"><ChevronRight size={18} className="text-stone-500 group-hover:text-teal-600"/></div>
                         </div>
                       )}
                     </div>
@@ -1508,13 +1579,15 @@ const PlannerView = ({ plan, onReset, loading, loadingStartTime, onGenerate, pla
   );
 };
 
-const SubstituteModal = ({ ingredient, dietContext, onClose }: { ingredient: string; dietContext?: string; onClose: () => void; }) => {
+const SubstituteModal = ({ ingredient, dietContext, allergies, diet, onClose }: { ingredient: string; dietContext?: string; allergies: string[]; diet: string; onClose: () => void; }) => {
   const [newFood, setNewFood] = useState('');
   const [result, setResult] = useState('');
   const [loading, setLoading] = useState(false);
 
   const calculate = async () => {
     if (!newFood.trim()) return;
+    const forbidden = isForbiddenFood(newFood, allergies, diet);
+    if (forbidden.length > 0) return setResult(`Cuidado: "${newFood.trim()}" choca con lo que evitas (${forbidden.join(', ')}). Elige otro ingrediente.`);
     setLoading(true);
     const res = await calculateSubstitute(ingredient, newFood, dietContext);
     setResult(res || "El Chef está liado calculando ahora mismo. Inténtalo de nuevo en un minuto.");
@@ -1524,7 +1597,7 @@ const SubstituteModal = ({ ingredient, dietContext, onClose }: { ingredient: str
   return (
     <div className="fixed inset-0 bg-stone-900/60 backdrop-blur-md flex items-end justify-center p-4 z-[200] animate-in fade-in duration-300">
       <div className="bg-white w-full max-w-md rounded-[2.5rem] p-6 shadow-2xl relative overflow-hidden animate-in slide-in-from-bottom-8">
-        <button onClick={onClose} className="absolute top-6 right-6 text-stone-400 bg-stone-50 p-2 rounded-full"><X size={20}/></button>
+        <button onClick={onClose} className="absolute top-6 right-6 text-stone-500 bg-stone-50 p-2 rounded-full"><X size={20}/></button>
         <div className="w-16 h-16 bg-teal-50 rounded-full flex items-center justify-center mx-auto mb-4"><RefreshCw size={32} className="text-teal-500" /></div>
         <h2 className="text-2xl font-black text-stone-800 text-center mb-2">Sustituto Mágico</h2>
         <p className="text-center text-stone-500 text-sm mb-6">Vas a cambiar: <strong className="text-stone-800">{ingredient}</strong></p>
@@ -1549,8 +1622,8 @@ const SubstituteModal = ({ ingredient, dietContext, onClose }: { ingredient: str
   );
 };
 
-interface RecipeDetailProps { recipe: Recipe; dietContext?: string; onBack: () => void; onCooked: () => void; onSave: () => void; isSaved: boolean; onAlert: (m: string) => void; }
-const RecipeDetail = ({ recipe, dietContext, onBack, onCooked, onSave, isSaved, onAlert }: RecipeDetailProps) => {
+interface RecipeDetailProps { recipe: Recipe; dietContext?: string; allergies: string[]; diet: string; onBack: () => void; onCooked: () => void; onSave: () => void; isSaved: boolean; onAlert: (m: string) => void; }
+const RecipeDetail = ({ recipe, dietContext, allergies, diet, onBack, onCooked, onSave, isSaved, onAlert }: RecipeDetailProps) => {
   const [ingredientToSwap, setIngredientToSwap] = useState('');
 
   if (!recipe || !recipe.title) {
@@ -1587,10 +1660,10 @@ const RecipeDetail = ({ recipe, dietContext, onBack, onCooked, onSave, isSaved, 
        stepText += `*${i+1}.* ${getSafeString(s)}\n\n`;
     });
     
-    const txt = `✨ *PlatoPlan presenta:* ✨\n\n🍽️ *${recipe.title}*\n⏱️ ${recipe.time || 'Rápido'} | 🔥 ${recipe.calories || 0} kcal | 💰 Ahorro: ${recipe.wasteValue || 0}€\n\n🛒 *INGREDIENTES:*\n${ingText}\n\n👨‍🍳 *ELABORACIÓN:*\n${stepText}\n👇 *¿Tú también quieres cocinar sin estrés y ahorrar dinero?*\nÚnete a PlatoPlan y haz magia con tu nevera: https://platoplan.vercel.app`;
+    const txt = `✨ *${APP_NAME} presenta:* ✨\n\n🍽️ *${recipe.title}*\n⏱️ ${recipe.time || 'Rápido'} | 🔥 ${recipe.calories || 0} kcal | 💰 Ahorro: ${recipe.wasteValue || 0}€\n\n🛒 *INGREDIENTES:*\n${ingText}\n\n👨‍🍳 *ELABORACIÓN:*\n${stepText}\n👇 *¿Tú también quieres cocinar sin estrés y ahorrar dinero?*\nÚnete a ${APP_NAME} y haz magia con tu nevera: ${window.location.origin}`;
     
     if (navigator.share) {
-      navigator.share({ title: `Receta PlatoPlan: ${recipe.title}`, text: txt }).catch(console.error);
+      navigator.share({ title: `Receta ${APP_NAME}: ${recipe.title}`, text: txt }).catch(console.error);
     } else {
       const dummy = document.createElement("textarea"); document.body.appendChild(dummy); dummy.value = txt; dummy.select(); document.execCommand("copy"); document.body.removeChild(dummy);
       onAlert("¡Copiado! Listo para mandarlo por WhatsApp. 🚀");
@@ -1629,7 +1702,7 @@ const RecipeDetail = ({ recipe, dietContext, onBack, onCooked, onSave, isSaved, 
             <div key={i} className="p-4 bg-stone-50/50 rounded-xl font-bold text-sm border border-stone-100 flex items-start gap-3">
               <div className="w-2.5 h-2.5 mt-1 rounded-full bg-teal-500 shrink-0"></div>
               <span className="flex-1 text-stone-700 leading-snug"><FormattedText text={getSafeString(ing)} /></span>
-              <button onClick={() => setIngredientToSwap(getSafeString(ing))} className="shrink-0 flex items-center gap-1 text-[10px] uppercase font-black text-stone-500 active:scale-90 transition-all"><RefreshCw size={14}/> Cambiar</button>
+              <button onClick={() => setIngredientToSwap(getSafeString(ing))} className="shrink-0 flex items-center gap-1 text-[11px] uppercase font-black text-stone-500 active:scale-90 transition-all"><RefreshCw size={14}/> Cambiar</button>
             </div>
           ))}
         </div>
@@ -1651,7 +1724,8 @@ const RecipeDetail = ({ recipe, dietContext, onBack, onCooked, onSave, isSaved, 
       <button onClick={onCooked} className="w-full py-6 bg-stone-900 text-white rounded-[2rem] font-black text-xl shadow-[0_15px_40px_rgba(0,0,0,0.2)] active:scale-95 flex justify-center gap-3 items-center hover:bg-black hover:shadow-[0_20px_50px_rgba(0,0,0,0.3)] transition-all animate-fade-slide" style={{ animationDelay: '200ms' }}>
         <CheckCircle2 size={28} className="animate-wiggle"/> ¡Plato terminado! 🤤
       </button>
-      {ingredientToSwap && <SubstituteModal ingredient={ingredientToSwap} dietContext={dietContext} onClose={() => setIngredientToSwap('')} />}
+      {SUPPORT_EMAIL && <a href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Problema con la receta: ${recipe.title}`)}`} className="block text-center text-stone-500 text-xs font-bold underline mt-4">Avisar de un problema con esta receta</a>}
+      {ingredientToSwap && <SubstituteModal ingredient={ingredientToSwap} dietContext={dietContext} allergies={allergies} diet={diet} onClose={() => setIngredientToSwap('')} />}
     </div>
   );
 };
@@ -1754,9 +1828,19 @@ export default function App() {
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => { if (session) { setUser(session.user); loadCloudData(session.user.id); } else { setGlobalLoading(false); navigateTo('auth'); } });
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => { setUser(session?.user ?? null); if (session?.user) { loadCloudData(session.user.id); } else { navigateTo('auth'); } });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => { setUser(session?.user ?? null); if (event === 'USER_UPDATED') return; if (session?.user) { loadCloudData(session.user.id); } else { navigateTo('auth'); } });
     return () => subscription.unsubscribe();
   }, []);
+
+  const [recovering, setRecovering] = useState(CAME_FROM_RECOVERY);
+  const [consentRequest, setConsentRequest] = useState<(() => void) | null>(null);
+  const hasHealthConsent = !!user?.user_metadata?.health_consent_at;
+  const setHealthConsent = async (accepted: boolean) => {
+    const { data, error } = await supabase.auth.updateUser({ data: { health_consent_at: accepted ? new Date().toISOString() : null } });
+    if (data?.user) setUser(data.user);
+    if (error) setAlertMessage("No se ha podido guardar tu permiso. Prueba otra vez.");
+    return !error;
+  };
 
   const loadCloudData = async (uid: string) => {
     const localProfileStr = localStorage.getItem('platoplan_profile');
@@ -1842,11 +1926,14 @@ export default function App() {
     });
   }, [user]);
 
-  const generate = useCallback(async (cravingText: string = '') => {
+  const generate = useCallback(async (cravingText: string = '', consentJustGiven = false) => {
+    if (!hasHealthConsent && !consentJustGiven) return setConsentRequest(() => () => generate(cravingText, true));
     if (ingredients.length === 0 && mode === 'aprovechamiento') return setAlertMessage("¡Tu nevera está vacía! Añade algo para hacer magia de aprovechamiento. 🧊");
     setLoading(true); setLoadingStartTime(Date.now()); 
     const data = await generateRealPlan(ingredients, profile, mode, planType, batchConfig, cravingText);
-    if (data) {
+    if (data === 'unsafe') {
+      setAlertMessage("El Chef no ha conseguido un menú que respete tus alergias y tu dieta, así que no te lo enseño. Prueba otra vez o cambia los ingredientes. 🛡️");
+    } else if (data) {
       if (data.lunch) data.lunch.id = Date.now().toString() + "-L";
       if (data.dinner) data.dinner.id = Date.now().toString() + "-D";
       if (data.lunch_alt) data.lunch_alt.id = Date.now().toString() + "-LA";
@@ -1854,7 +1941,7 @@ export default function App() {
       setPlan(data); localStorage.setItem('platoplan_current_plan', JSON.stringify(data));
     } else { setAlertMessage("Vaya, el Chef ha tenido un despiste. Inténtalo de nuevo. 👨‍🍳"); }
     setLoading(false);
-  }, [ingredients, profile, mode, planType, batchConfig]);
+  }, [ingredients, profile, mode, planType, batchConfig, hasHealthConsent]);
 
   const handleCookDone = useCallback(async (consumed: string[]) => {
     if (selectedRecipe) {
@@ -1866,8 +1953,14 @@ export default function App() {
         setStreak(newStreak); setLastCookDate(today); localStorage.setItem('platoplan_streak', newStreak.toString()); localStorage.setItem('platoplan_last_cook', today);
       }
 
-      const newSavings = savings + Math.max(0, (15 * profile.people) - (selectedRecipe.priceEstimate || 0));
-      const newWaste = wasteSaved + (selectedRecipe.wasteValue || 0);
+      // Cocinar dos veces la misma receta el mismo día solo cuenta una vez
+      let cookedToday: { date: string; titles: string[] } = { date: today, titles: [] };
+      try { const c = JSON.parse(localStorage.getItem('platoplan_cooked_today') || 'null'); if (c?.date === today) cookedToday = c; } catch (e) {}
+      const alreadyCounted = cookedToday.titles.includes(selectedRecipe.title);
+      if (!alreadyCounted) localStorage.setItem('platoplan_cooked_today', JSON.stringify({ date: today, titles: [...cookedToday.titles, selectedRecipe.title] }));
+
+      const newSavings = alreadyCounted ? savings : savings + Math.max(0, (EATING_OUT_PRICE * profile.people) - (Number(selectedRecipe.priceEstimate) || 0));
+      const newWaste = alreadyCounted ? wasteSaved : wasteSaved + (Number(selectedRecipe.wasteValue) || 0);
       const safeId = selectedRecipe.id || Date.now().toString();
       const isAlreadyInHistory = history.some(h => h.id === safeId || (h.title === selectedRecipe.title && h.date === new Date().toLocaleDateString()));
       
@@ -1912,6 +2005,23 @@ export default function App() {
     if (plan) { const newPlan = { ...plan, shopping_list: [] }; setPlan(newPlan); localStorage.setItem('platoplan_current_plan', JSON.stringify(newPlan)); }
   }, [shoppingList, updateList, plan]);
 
+  const handleDeleteAccount = () => {
+    setShowGlobalSettings(false);
+    setConfirmAction({
+      message: "Se borrarán tu cuenta, tu nevera, tu lista y tu recetario. No se puede deshacer. ¿Seguro?",
+      onConfirm: async () => {
+        setConfirmAction(null);
+        const { error } = await supabase.rpc('borrar_mi_cuenta');
+        if (error) return setAlertMessage("No se ha podido borrar la cuenta. Prueba otra vez en un rato.");
+        await supabase.auth.signOut({ scope: 'local' });
+        localStorage.clear();
+        if (POSTHOG_KEY) posthog.reset();
+        if (isOneSignalInitialized) await OneSignal.logout().catch(console.error);
+        window.location.reload();
+      }
+    });
+  };
+
   const handleLogout = useCallback(async () => {
     await supabase.auth.signOut();
     localStorage.clear();
@@ -1921,14 +2031,16 @@ export default function App() {
   }, []);
 
   if (globalLoading) return <div className="min-h-screen bg-[#FDFBF7] flex flex-col items-center justify-center"><Loader2 className="w-12 h-12 animate-spin text-teal-500 mb-4"/><p className="font-bold text-stone-500">Encendiendo los fogones...</p></div>;
+  if (recovering && user) return <><CustomAlert message={alertMessage} onClose={() => setAlertMessage('')} /><NewPasswordView onAlert={setAlertMessage} onDone={() => setRecovering(false)} /></>;
   if (view === 'auth') return <><CustomAlert message={alertMessage} onClose={() => setAlertMessage('')} /><AuthView onAlert={setAlertMessage} /></>;
-  if (view === 'onboarding') return <OnboardingView profile={profile} onComplete={(p) => { saveProfileCloud(p); navigateTo('dashboard'); }} />;
+  if (view === 'onboarding') return <OnboardingView profile={profile} onComplete={(p, consent) => { saveProfileCloud(p); if (consent) setHealthConsent(true); navigateTo('dashboard'); }} />;
 
   const urgentCount = ingredients.filter(i => i.expiryStatus === 'urgent').length;
 
   return (
     <div className="h-[100dvh] bg-[#FDFBF7] flex flex-col font-sans max-w-md mx-auto shadow-2xl relative overflow-hidden text-stone-800 selection:bg-teal-200">
       <CustomAlert message={alertMessage} onClose={() => setAlertMessage('')} />
+      {consentRequest && <HealthConsentModal onClose={() => setConsentRequest(null)} onAccept={async () => { const next = consentRequest; setConsentRequest(null); if (await setHealthConsent(true)) next(); }} />}
       {confirmAction && <CustomConfirm message={confirmAction.message} onConfirm={confirmAction.onConfirm} onCancel={() => setConfirmAction(null)} />}
 
       {/* 🚀 MODAL DE PAGO (PAYWALL VIP) */}
@@ -1937,7 +2049,7 @@ export default function App() {
           onClose={() => setShowPaywall(false)} 
           onComingSoon={() => {
             setShowPaywall(false);
-            setAlertMessage("¡PlatoPlan Premium llegará muy pronto! De momento lo tienes todo gratis. ✨");
+            setAlertMessage(`¡${APP_NAME} Premium llegará muy pronto! De momento lo tienes todo gratis. ✨`);
           }} 
         />
       )}
@@ -1948,6 +2060,10 @@ export default function App() {
           setProfile={(p) => { saveProfileCloud(p); setShowGlobalSettings(false); }} 
           onClose={() => setShowGlobalSettings(false)} 
           onLogout={handleLogout} 
+          onDeleteAccount={handleDeleteAccount}
+          hasHealthConsent={hasHealthConsent}
+          onAskConsent={() => setConsentRequest(() => () => setAlertMessage("Gracias. Ya puedes subir tu dieta. 🩺"))}
+          onWithdrawConsent={async () => { if (await setHealthConsent(false)) setAlertMessage("Permiso retirado. No enviaré tu dieta ni tus alergias."); }}
           onAlert={setAlertMessage}
           onOpenPaywall={() => {
             setShowGlobalSettings(false);
@@ -1967,6 +2083,8 @@ export default function App() {
           <RecipeDetail 
             recipe={selectedRecipe as Recipe} 
             dietContext={profile.dietContext} 
+            allergies={profile.allergies}
+            diet={profile.style}
             onBack={() => { 
               localStorage.removeItem('platoplan_selected_recipe'); 
               const prevView = history.some(h => h.id === selectedRecipe?.id || h.title === selectedRecipe?.title) ? 'history' : 'planner'; 
@@ -1984,11 +2102,11 @@ export default function App() {
 
       {view !== 'recipe-detail' && (
         <div className="bg-[#FDFBF7] border-t border-stone-200 px-4 py-3 flex justify-between items-center z-[50] fixed bottom-0 left-0 right-0 max-w-md mx-auto shadow-[0_-10px_30px_rgba(0,0,0,0.05)]" style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}>
-          <button onClick={() => navigateTo('dashboard')} className={`flex flex-col items-center gap-1.5 transition-all duration-300 active:scale-90 ${view === 'dashboard' ? 'text-[#5CB82C] transform -translate-y-1' : 'text-stone-400 hover:text-stone-600'}`}><TrendingUp size={26} strokeWidth={view === 'dashboard' ? 3 : 2.5}/><span className="text-[10px] font-black uppercase tracking-wider">Panel</span></button>
-          <button onClick={() => navigateTo('pantry')} className={`flex flex-col items-center gap-1.5 transition-all duration-300 active:scale-90 ${view === 'pantry' ? 'text-[#5CB82C] transform -translate-y-1' : 'text-stone-400 hover:text-stone-600'}`}><LayoutGrid size={26} strokeWidth={view === 'pantry' ? 3 : 2.5}/><span className="text-[10px] font-black uppercase tracking-wider">Nevera</span></button>
+          <button onClick={() => navigateTo('dashboard')} className={`flex flex-col items-center gap-1.5 transition-all duration-300 active:scale-90 ${view === 'dashboard' ? 'text-[#5CB82C] transform -translate-y-1' : 'text-stone-500 hover:text-stone-600'}`}><TrendingUp size={26} strokeWidth={view === 'dashboard' ? 3 : 2.5}/><span className="text-[11px] font-black uppercase tracking-wider">Panel</span></button>
+          <button onClick={() => navigateTo('pantry')} className={`flex flex-col items-center gap-1.5 transition-all duration-300 active:scale-90 ${view === 'pantry' ? 'text-[#5CB82C] transform -translate-y-1' : 'text-stone-500 hover:text-stone-600'}`}><LayoutGrid size={26} strokeWidth={view === 'pantry' ? 3 : 2.5}/><span className="text-[11px] font-black uppercase tracking-wider">Nevera</span></button>
           <button onClick={() => navigateTo('planner')} className={`relative flex flex-col items-center justify-center w-14 h-14 rounded-full -mt-6 shadow-lg transition-all duration-300 active:scale-90 border-4 border-[#FDFBF7] ${view === 'planner' ? 'bg-[#5CB82C] text-white shadow-[0_10px_20px_rgba(92,184,44,0.4)]' : 'bg-stone-800 text-white hover:bg-black hover:shadow-xl'}`}><ChefHat size={26} strokeWidth={2.5} className={view === 'planner' ? 'animate-wiggle' : ''}/></button>
-          <button onClick={() => navigateTo('shopping')} className={`flex flex-col items-center gap-1.5 transition-all duration-300 active:scale-90 ${view === 'shopping' ? 'text-[#5CB82C] transform -translate-y-1' : 'text-stone-400 hover:text-stone-600'}`}><ShoppingCart size={26} strokeWidth={view === 'shopping' ? 3 : 2.5}/><span className="text-[10px] font-black uppercase tracking-wider">Compra</span></button>
-          <button onClick={() => navigateTo('history')} className={`flex flex-col items-center gap-1.5 transition-all duration-300 active:scale-90 ${view === 'history' ? 'text-[#5CB82C] transform -translate-y-1' : 'text-stone-400 hover:text-stone-600'}`}><BookOpen size={26} strokeWidth={view === 'history' ? 3 : 2.5}/><span className="text-[10px] font-black uppercase tracking-wider">Recetario</span></button>
+          <button onClick={() => navigateTo('shopping')} className={`flex flex-col items-center gap-1.5 transition-all duration-300 active:scale-90 ${view === 'shopping' ? 'text-[#5CB82C] transform -translate-y-1' : 'text-stone-500 hover:text-stone-600'}`}><ShoppingCart size={26} strokeWidth={view === 'shopping' ? 3 : 2.5}/><span className="text-[11px] font-black uppercase tracking-wider">Compra</span></button>
+          <button onClick={() => navigateTo('history')} className={`flex flex-col items-center gap-1.5 transition-all duration-300 active:scale-90 ${view === 'history' ? 'text-[#5CB82C] transform -translate-y-1' : 'text-stone-500 hover:text-stone-600'}`}><BookOpen size={26} strokeWidth={view === 'history' ? 3 : 2.5}/><span className="text-[11px] font-black uppercase tracking-wider">Recetario</span></button>
         </div>
       )}
     </div>
