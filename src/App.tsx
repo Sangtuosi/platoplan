@@ -287,7 +287,7 @@ const generateRealPlan = async (
       jsonSchema = `ESTRUCTURA JSON EXACTA: { "type": "batch", "batch_masterclass": { "intro": "Resumen", "storage_tips": ["..."], "step_by_step": [{"phase": "Fase", "tasks": ["..."]}] }, "days": [ { "day": 1, "lunch": {Recipe}, "dinner": {Recipe} } ], "shopping_list": ["Ingrediente 1"] }`;
     }
 
-    const basePrompt = `Chef Experto. PERFIL: ${profile.style}. PAX: ${profile.people}. ODIOS: ${allergiesText}. INGREDIENTES: ${context}. ${taskPrompt} ${commonRules} ${cravingInstruction} ${dietInstruction} \nRecipe format: {"title":"","description":"","health_benefit":"","time":"","calories":0,"ingredients":[""],"steps":[""],"priceEstimate":0,"wasteValue":0}`;
+    const basePrompt = `Chef Experto. PERFIL: ${profile.style}. PAX: ${profile.people}. ALERGIAS Y ALIMENTOS PROHIBIDOS (no los uses nunca, ni sus derivados ni trazas): ${allergiesText}. INGREDIENTES: ${context}. ${taskPrompt} ${commonRules} ${cravingInstruction} ${dietInstruction} \nRecipe format: {"title":"","description":"","health_benefit":"","time":"","calories":0,"ingredients":[""],"steps":[""],"priceEstimate":0,"wasteValue":0}`;
     const fullPrompt = basePrompt + "\n" + jsonSchema;
 
     const parsed = parseChefJson(await askChef(fullPrompt, { json: true }));
@@ -579,9 +579,19 @@ const AuthView = ({ onAlert }: AuthViewProps) => {
   );
 };
 
-interface OnboardingProps { onComplete: () => void; }
-const OnboardingView = ({ onComplete }: OnboardingProps) => {
+interface OnboardingProps { profile: UserProfile; onComplete: (profile: UserProfile) => void; }
+const OnboardingView = ({ profile, onComplete }: OnboardingProps) => {
   const [step, setStep] = useState(0); 
+  const [style, setStyle] = useState(profile.style);
+  const [avoided, setAvoided] = useState<string[]>(profile.allergies);
+  const [customFood, setCustomFood] = useState('');
+
+  const toggleFood = (food: string) => setAvoided(avoided.includes(food) ? avoided.filter(f => f !== food) : [...avoided, food]);
+  const withCustomFood = () => {
+    const food = customFood.trim();
+    return food && !avoided.some(f => f.toLowerCase() === food.toLowerCase()) ? [...avoided, food] : avoided;
+  };
+  const addCustomFood = () => { setAvoided(withCustomFood()); setCustomFood(''); };
   
   const INTRO_SLIDES = [
     { title: "El Escáner Mágico", text: "Hazle una foto a tu ticket del súper o a tu encimera. Nuestro Asistente Virtual identificará y ordenará toda tu comida en un segundo. 📸", icon: <Camera size={80} className="text-stone-700"/>, color: "bg-teal-100" },
@@ -590,6 +600,8 @@ const OnboardingView = ({ onComplete }: OnboardingProps) => {
     { title: "La Hucha Feliz", text: "Cada vez que cocinas en casa en vez de pedir comida o ir a restaurantes, tu cerdito se llena. Mira cuánto ahorras al mes sin darte cuenta. 🐷", icon: <TrendingUp size={80} className="text-stone-700"/>, color: "bg-orange-100" },
     { title: "Lista Inteligente", text: "Lo que te falte se añade solo a la lista de la compra. Tacha en el súper con un solo toque y domina tus recados. 🛒", icon: <CheckCircle2 size={80} className="text-stone-700"/>, color: "bg-blue-100" }
   ];
+  const DIET_STEP = INTRO_SLIDES.length;
+  const slide = INTRO_SLIDES[step];
 
   return (
     <div className="min-h-screen bg-white flex flex-col p-6 text-stone-900 animate-in fade-in">
@@ -603,29 +615,58 @@ const OnboardingView = ({ onComplete }: OnboardingProps) => {
       )}
 
       <div className="flex-1 flex flex-col justify-center max-w-md mx-auto w-full">
-        <div className="text-center animate-in slide-in-from-right-8 duration-500 flex flex-col items-center justify-center h-full pb-10">
-          <h1 className="text-3xl font-black mb-10 tracking-tight leading-tight px-4">{INTRO_SLIDES[step].title}</h1>
-          <div className={`w-48 h-48 ${INTRO_SLIDES[step].color} rounded-[3rem] flex items-center justify-center mb-10 transform rotate-3 shadow-lg`}>
-            <div className="transform -rotate-3">{INTRO_SLIDES[step].icon}</div>
-          </div>
-          <p className="text-stone-500 text-lg mb-12 font-medium leading-relaxed px-6">{INTRO_SLIDES[step].text}</p>
+        {slide ? (
+          <div className="text-center animate-in slide-in-from-right-8 duration-500 flex flex-col items-center justify-center h-full pb-10">
+            <h1 className="text-3xl font-black mb-10 tracking-tight leading-tight px-4">{slide.title}</h1>
+            <div className={`w-48 h-48 ${slide.color} rounded-[3rem] flex items-center justify-center mb-10 transform rotate-3 shadow-lg`}>
+              <div className="transform -rotate-3">{slide.icon}</div>
+            </div>
+            <p className="text-stone-500 text-lg mb-12 font-medium leading-relaxed px-6">{slide.text}</p>
           
-          <div className="flex gap-2 justify-center mb-10">
-            {INTRO_SLIDES.map((_, i) => (
-              <div key={i} className={`h-2.5 rounded-full transition-all duration-300 ${i === step ? 'w-8 bg-stone-800' : 'w-2 bg-stone-200'}`}></div>
-            ))}
-          </div>
+            <div className="flex gap-2 justify-center mb-10">
+              {INTRO_SLIDES.map((_, i) => (
+                <div key={i} className={`h-2.5 rounded-full transition-all duration-300 ${i === step ? 'w-8 bg-stone-800' : 'w-2 bg-stone-200'}`}></div>
+              ))}
+            </div>
           
-          <button 
-            onClick={() => {
-              if (step === INTRO_SLIDES.length - 1) onComplete();
-              else setStep(step + 1);
-            }} 
-            className="w-full py-5 bg-[#5CB82C] text-white rounded-[1.2rem] font-bold text-lg shadow-lg active:scale-95 transition-all hover:bg-[#4a9c22] hover:shadow-xl"
-          >
-            {step === INTRO_SLIDES.length - 1 ? '¡Empezar a Cocinar! 🍳' : 'Siguiente Magia ✨'}
-          </button>
-        </div>
+            <button 
+              onClick={() => setStep(step + 1)}
+              className="w-full py-5 bg-[#5CB82C] text-white rounded-[1.2rem] font-bold text-lg shadow-lg active:scale-95 transition-all hover:bg-[#4a9c22] hover:shadow-xl"
+            >
+              {step === DIET_STEP - 1 ? 'Cuéntame tus gustos' : 'Siguiente Magia ✨'}
+            </button>
+          </div>
+        ) : step === DIET_STEP ? (
+          <div className="animate-in slide-in-from-right-8 duration-500 pb-6">
+            <h1 className="text-3xl font-black mb-2 tracking-tight">¿Cómo comes?</h1>
+            <p className="text-stone-500 font-medium mb-6">El Chef adaptará tus menús. Puedes cambiarlo cuando quieras en Ajustes.</p>
+            <div className="space-y-3 mb-8">
+              {DIET_OPTIONS.map(d => (
+                <button key={d.id} aria-pressed={style === d.id} onClick={() => setStyle(d.id)} className={`w-full p-4 rounded-[1.2rem] text-left border-2 transition-all active:scale-95 ${style === d.id ? 'bg-teal-50 border-teal-500' : 'bg-stone-50 border-transparent'}`}>
+                  <span className="font-black block">{d.id}</span>
+                  <span className="text-sm text-stone-500 font-medium">{d.id === 'Dieta Médica/Nutricionista' ? 'Después podrás subir el PDF en Ajustes' : d.desc}</span>
+                </button>
+              ))}
+            </div>
+            <button onClick={() => setStep(step + 1)} className="w-full py-5 bg-[#5CB82C] text-white rounded-[1.2rem] font-bold text-lg shadow-lg active:scale-95 transition-all">Continuar</button>
+          </div>
+        ) : (
+          <div className="animate-in slide-in-from-right-8 duration-500 pb-6">
+            <h1 className="text-3xl font-black mb-2 tracking-tight">¿Alergias o algo que evitar?</h1>
+            <p className="text-stone-500 font-medium mb-6">Marca lo que no quieras ver en tus platos. Si no hay nada, sigue adelante.</p>
+            <div className="flex gap-2 mb-5">
+              <input value={customFood} onChange={e => setCustomFood(e.target.value)} onKeyDown={e => e.key === 'Enter' && addCustomFood()} aria-label="Otro alimento que evitar" placeholder="Ej: Frutos secos..." className="flex-1 min-w-0 p-4 rounded-xl border border-stone-200 outline-none focus:border-teal-400 font-bold bg-white shadow-sm"/>
+              <button onClick={addCustomFood} className="bg-stone-800 text-white px-5 rounded-xl font-bold text-sm shadow-md active:scale-95">Añadir</button>
+            </div>
+            <div className="flex flex-wrap gap-2 mb-6">
+              {Array.from(new Set([...avoided, ...DISLIKES_OPTIONS])).map(f => (
+                <button key={f} aria-pressed={avoided.includes(f)} onClick={() => toggleFood(f)} className={`px-4 py-3 rounded-xl font-bold text-sm transition-all active:scale-95 ${avoided.includes(f) ? 'bg-orange-500 text-white shadow-md' : 'bg-stone-100 text-stone-600'}`}>{f}</button>
+              ))}
+            </div>
+            <p className="text-xs text-stone-500 font-medium mb-6 leading-relaxed">Las recetas las crea una inteligencia artificial y puede equivocarse. Si tienes una alergia, revisa siempre los ingredientes y las etiquetas.</p>
+            <button onClick={() => onComplete({ ...profile, style, allergies: withCustomFood() })} className="w-full py-5 bg-[#5CB82C] text-white rounded-[1.2rem] font-bold text-lg shadow-lg active:scale-95 transition-all">¡Empezar a Cocinar! 🍳</button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1881,7 +1922,7 @@ export default function App() {
 
   if (globalLoading) return <div className="min-h-screen bg-[#FDFBF7] flex flex-col items-center justify-center"><Loader2 className="w-12 h-12 animate-spin text-teal-500 mb-4"/><p className="font-bold text-stone-500">Encendiendo los fogones...</p></div>;
   if (view === 'auth') return <><CustomAlert message={alertMessage} onClose={() => setAlertMessage('')} /><AuthView onAlert={setAlertMessage} /></>;
-  if (view === 'onboarding') return <OnboardingView onComplete={() => { saveProfileCloud(profile); navigateTo('dashboard'); }} />;
+  if (view === 'onboarding') return <OnboardingView profile={profile} onComplete={(p) => { saveProfileCloud(p); navigateTo('dashboard'); }} />;
 
   const urgentCount = ingredients.filter(i => i.expiryStatus === 'urgent').length;
 
