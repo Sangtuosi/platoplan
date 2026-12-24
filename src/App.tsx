@@ -23,18 +23,34 @@ const ONESIGNAL_APP_ID = import.meta.env.VITE_ONESIGNAL_APP_ID || '';
 
 // Hay que mirarlo antes de crear el cliente, que limpia la dirección
 const CAME_FROM_RECOVERY = window.location.hash.includes('type=recovery');
+const LINK_ERROR = (() => {
+  const hash = new URLSearchParams(window.location.hash.slice(1));
+  const query = new URLSearchParams(window.location.search);
+  if (!hash.has('error') && !query.has('error')) return '';
+  const code = hash.get('error_code') || query.get('error_code') || '';
+  if (code === 'otp_expired') return "Ese enlace ha caducado o ya se usó. Pide otro. ✉️";
+  return "No se ha podido entrar. Prueba otra vez o entra con tu correo. 🔑";
+})();
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-if (POSTHOG_KEY) {
-  posthog.init(POSTHOG_KEY, {
+const startAnalytics = () => {
+  if (POSTHOG_KEY) posthog.init(POSTHOG_KEY, {
     api_host: 'https://eu.i.posthog.com',
     capture_pageview: true,
     autocapture: true,
     mask_all_text: true, // los botones muestran alergias y dietas
     disable_session_recording: true,
   });
-}
+};
+// Al volver de Google o de un correo, la dirección lleva la llave de la sesión.
+// Las estadísticas guardan la dirección, así que esperan a que esté limpia.
+if (window.location.hash.includes('access_token=')) {
+  supabase.auth.getSession().finally(() => {
+    window.history.replaceState(null, '', window.location.pathname);
+    startAnalytics();
+  });
+} else startAnalytics();
 
 let isOneSignalInitialized = false;
 if (ONESIGNAL_APP_ID) {
@@ -90,6 +106,9 @@ const CustomStyles = () => (
 // --- ALGORITMO VISUAL PARA EL RECETARIO ---
 const getEmojiForRecipe = (title: string) => {
   const t = (title || "").toLowerCase();
+  if (t.includes('tostada') || t.includes('tosta ')) return '🍞';
+  if (t.includes('tortitas') || t.includes('crepe')) return '🥞';
+  if (t.includes('avena') || t.includes('gachas') || t.includes('porridge') || t.includes('yogur') || t.includes('granola') || t.includes('muesli')) return '🥣';
   if (t.includes('pollo') || t.includes('pavo')) return '🍗';
   if (t.includes('ensalada') || t.includes('verdura') || t.includes('verde') || t.includes('calabacín') || t.includes('brócoli') || t.includes('espárrago')) return '🥗';
   if (t.includes('pasta') || t.includes('macarrones') || t.includes('espagueti') || t.includes('ñoquis')) return '🍝';
@@ -133,15 +152,23 @@ const getSafeString = (val: any): string => {
 type IngredientCat = 'veg' | 'protein' | 'dairy' | 'pantry';
 
 interface Ingredient { id: string; name: string; quantity: string; expiryStatus: ExpiryStatus; expiresOn?: string; expiresEstimated?: boolean; category: IngredientCat; }
-interface Recipe { id?: string; title: string; description: string; health_benefit?: string; time: string; calories: number; ingredients: any[]; steps: any[]; priceEstimate: number; wasteValue: number; date?: string; nutrition?: unknown; }
+interface Recipe { id?: string; title: string; description: string; health_benefit?: string; time: string; calories: number; ingredients: any[]; steps: any[]; priceEstimate: number; wasteValue: number; date?: string; meal?: Meal; nutrition?: unknown; }
 interface BatchMasterclass { intro: string; storage_tips: string[]; step_by_step: { phase: string; tasks: string[] }[]; }
-interface MealPlan { type: 'daily' | 'batch'; lunch?: Recipe; lunch_alt?: Recipe; dinner?: Recipe; dinner_alt?: Recipe; days?: { day: number; lunch: Recipe; dinner: Recipe }[]; batch_masterclass?: BatchMasterclass; shopping_list?: string[]; }
+type Meal = 'breakfast' | 'lunch' | 'dinner';
+interface MealPlan extends Partial<Record<Meal | `${Meal}_alt`, Recipe>> { type: 'daily' | 'batch'; days?: ({ day: number } & Partial<Record<Meal, Recipe>>)[]; batch_masterclass?: BatchMasterclass; shopping_list?: string[]; }
 interface UserProfile { name: string; style: string; allergies: string[]; people: number; ages: string; robot: string; dietContext?: string; }
 interface ShoppingItem { id: string; name: string; checked: boolean; }
-interface BatchConfig { days: number; meals: ('lunch'|'dinner')[]; }
+interface BatchConfig { days: number; meals: Meal[]; }
 type ViewState = 'auth' | 'onboarding' | 'dashboard' | 'pantry' | 'planner' | 'recipe-detail' | 'history' | 'shopping';
 
 // --- 4. CONSTANTES DE DATOS ---
+const MEALS: { id: Meal; name: string; plural: string; card: string; prompt: string }[] = [
+  { id: 'breakfast', name: 'Desayuno', plural: 'Desayunos', card: 'Tu Desayuno', prompt: 'Desayuno' },
+  { id: 'lunch', name: 'Comida', plural: 'Comidas', card: 'Tu Comida', prompt: 'Almuerzo (comida del mediodía)' },
+  { id: 'dinner', name: 'Cena', plural: 'Cenas', card: 'Tu Cena', prompt: 'Cena' },
+];
+const FAVOURITE_BREAKFAST = 'tostada de pan de masa madre con aguacate, huevo pochado y semillas de chía, con zumo de naranja natural';
+
 const DIET_OPTIONS = [
   { id: 'Clásica', desc: 'Sin restricciones' },
   { id: 'Baja en Carbos', desc: 'Pocos azúcares y harinas' },
@@ -174,6 +201,7 @@ const LOADING_MESSAGES = [
 // --- 5. LÓGICA DE IA CON FALLBACK Y ANTOJOS Y LECTOR DE PDF ---
 
 const EATING_OUT_PRICE = 15; // Euros por persona con los que se compara el ahorro
+const BREAKFAST_OUT_PRICE = 5;
 const MAX_FILE_BYTES = 3 * 1024 * 1024; // El servidor admite 4,5 MB y en base64 el archivo crece un tercio
 
 const CHEF_ERRORS: Record<string, string> = {
@@ -284,7 +312,7 @@ const generateRealPlan = async (
     const allergiesText = safeAllergies.length > 0 ? safeAllergies.join(", ") : "Ninguna";
 
     const cravingInstruction = craving.trim() 
-      ? `\n\n🚨 ¡ÓRDEN MÁXIMA DEL CHEF!: El usuario tiene este antojo exacto: "${craving.trim()}". Tienes que basar la receta en esto. Si falta algo para cumplirlo, añádelo a la shopping_list.` 
+      ? `\n\n🚨 ¡ÓRDEN MÁXIMA DEL CHEF!: El usuario tiene este antojo exacto: "${craving.trim()}". Aplícalo a la comida del día en la que mejor encaje. Si falta algo para cumplirlo, añádelo a la shopping_list.` 
       : '';
 
     // 🚀 INYECCIÓN DEL PDF CLÍNICO
@@ -303,12 +331,21 @@ const generateRealPlan = async (
 
     const commonRules = `REGLAS GENERALES: 1. GRAMOS EXACTOS para ${profile.people} personas. 2. Usa: ${profile.robot || 'olla/sartén'}. 3. TÍTULOS CLAROS. 4. CENAS LIGERAS (Si no están definidas por la dieta médica). 5. NO incluyas sal/agua en shopping_list.${labelledAllergies(safeAllergies).length > 0 ? ' 6. HAY UNA ALERGIA: prioriza alimentos frescos sin procesar y evita, si puedes, pan, salsas, caldos y mezclas de especias envasados, que pueden llevar trazas. NUNCA afirmes que un plato es seguro o apto para alérgicos.' : ''}`;
 
+    const meals = MEALS.filter(m => batchConfig.meals.includes(m.id));
+    const mealNames = meals.map(m => m.prompt).join(', ');
+    const recipeKeys = (alternatives: boolean) => meals.flatMap(m => alternatives ? [m.id, `${m.id}_alt`] : [m.id]).map(key => `"${key}": {Recipe}`).join(', ');
+    // El ejemplo no se da si choca con una alergia o con la dieta
+    const breakfastExample = isForbiddenFood(FAVOURITE_BREAKFAST, safeAllergies, profile.style).length === 0 ? ` Este es el nivel que se busca, sin repetirlo siempre: "${FAVOURITE_BREAKFAST}".` : '';
+    const breakfastInstruction = batchConfig.meals.includes('breakfast')
+      ? `\nDESAYUNO: que sea un momento para disfrutar, rico y completo, con alimentos frescos y poco procesados, y listo en unos 20 minutos.${breakfastExample} Varía entre salado y dulce. La bebida forma parte de la receta: ponla en "ingredients" y en "steps".${planType === 'batch' ? ' En cada receta de desayuno separa lo que se puede adelantar de lo que se hace al momento (tostar, huevo, aguacate, zumo).' : ''}`
+      : '';
+
     if (planType === 'daily') {
-      taskPrompt = `TAREA: Menú 1 día. Genera Opción A y B para Almuerzo y Cena.\n${modeInstructions}`;
-      jsonSchema = `ESTRUCTURA JSON EXACTA: { "type": "daily", "lunch": {Recipe}, "lunch_alt": {Recipe}, "dinner": {Recipe}, "dinner_alt": {Recipe}, "shopping_list": ["Ingrediente 1"] }`;
+      taskPrompt = `TAREA: Menú 1 día. Genera Opción A y B SOLO para: ${mealNames}.\n${modeInstructions}${breakfastInstruction}`;
+      jsonSchema = `ESTRUCTURA JSON EXACTA: { "type": "daily", ${recipeKeys(true)}, "shopping_list": ["Ingrediente 1"] }`;
     } else {
-      taskPrompt = `TAREA: BATCH COOKING CLÍNICO de ${batchConfig.days} DÍAS. Diseña un plan de preparación masiva (2 horas de domingo) para cocinar los platos de la dieta.\n${modeInstructions}`;
-      jsonSchema = `ESTRUCTURA JSON EXACTA: { "type": "batch", "batch_masterclass": { "intro": "Resumen", "storage_tips": ["..."], "step_by_step": [{"phase": "Fase", "tasks": ["..."]}] }, "days": [ { "day": 1, "lunch": {Recipe}, "dinner": {Recipe} } ], "shopping_list": ["Ingrediente 1"] }`;
+      taskPrompt = `TAREA: BATCH COOKING CLÍNICO de ${batchConfig.days} DÍAS. Diseña un plan de preparación masiva (2 horas de domingo) para cocinar los platos de la dieta. Cada día lleva SOLO: ${mealNames}.\n${modeInstructions}${breakfastInstruction}`;
+      jsonSchema = `ESTRUCTURA JSON EXACTA: { "type": "batch", "batch_masterclass": { "intro": "Resumen", "storage_tips": ["..."], "step_by_step": [{"phase": "Fase", "tasks": ["..."]}] }, "days": [ { "day": 1, ${recipeKeys(false)} } ], "shopping_list": ["Ingrediente 1"] }`;
     }
 
     const gutInstruction = gutFriendly
@@ -328,7 +365,15 @@ const generateRealPlan = async (
         return 'unsafe';
       }
     }
-    if (POSTHOG_KEY) posthog.capture('plan_generated', { mode, planType, days: batchConfig.days, has_craving: !!craving, has_diet: !!profile.dietContext });
+    // Fuera lo que no se ha pedido, y cada receta sabe a qué comida pertenece
+    const tidy = (day: Partial<Record<Meal | `${Meal}_alt`, Recipe>>) => MEALS.forEach(({ id }) => ([id, `${id}_alt`] as const).forEach(key => {
+      const recipe = day[key];
+      if (!recipe?.title || !batchConfig.meals.includes(id)) delete day[key]; else recipe.meal = id;
+    }));
+    tidy(parsed);
+    if (Array.isArray(parsed.days)) parsed.days.forEach(tidy);
+    if (![parsed, ...(Array.isArray(parsed.days) ? parsed.days : [])].some(day => MEALS.some(m => day[m.id]))) throw new Error('Menú sin recetas');
+    if (POSTHOG_KEY) posthog.capture('plan_generated', { mode, planType, meals: batchConfig.meals, days: batchConfig.days, has_craving: !!craving, has_diet: !!profile.dietContext });
     return parsed;
   } catch (error: any) {
     console.error("Error silencioso del motor:", error);
@@ -535,16 +580,41 @@ const AuthView = ({ onAlert }: AuthViewProps) => {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [isSignUp, setIsSignUp] = useState(false);
+  const [googleReady, setGoogleReady] = useState(false);
+
+  // El botón solo sale cuando Google está activado en Supabase
+  useEffect(() => {
+    fetch(`${SUPABASE_URL}/auth/v1/settings`, { headers: { apikey: SUPABASE_ANON_KEY } })
+      .then(res => res.json())
+      .then(settings => setGoogleReady(settings?.external?.google === true))
+      .catch(() => {});
+  }, []);
+
+  const handleGoogle = async () => {
+    setLoading(true);
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: `${window.location.origin}/`, queryParams: { prompt: 'select_account' } },
+    });
+    if (error) { setLoading(false); onAlert("No se ha podido abrir Google. Prueba otra vez o entra con tu correo."); }
+  };
+
+  // Si se vuelve atrás desde Google, el navegador puede recuperar la pantalla con el botón bloqueado
+  useEffect(() => {
+    const unlock = (event: PageTransitionEvent) => { if (event.persisted) setLoading(false); };
+    window.addEventListener('pageshow', unlock);
+    return () => window.removeEventListener('pageshow', unlock);
+  }, []);
 
   const handleAuth = async () => {
     if (!email || !password) return onAlert("¡Ey! Faltan datos para entrar a tu cocina secreta. 🤫");
     setLoading(true);
     if (isSignUp) {
-      const { error } = await supabase.auth.signUp({ email, password });
+      const { data, error } = await supabase.auth.signUp({ email, password, options: { emailRedirectTo: `${window.location.origin}/` } });
       if (error) onAlert("Mmm, algo falló: " + error.message);
       else {
         if (POSTHOG_KEY) posthog.capture('user_signed_up');
-        onAlert("¡Cuenta creada! Ya puedes iniciar sesión y empezar la magia. ✨");
+        if (!data.session) onAlert("Te hemos enviado un correo para confirmar tu cuenta. Ábrelo y ya podrás entrar. Mira también en spam. ✉️");
       }
     } else {
       const { error } = await supabase.auth.signInWithPassword({ email, password });
@@ -557,7 +627,7 @@ const AuthView = ({ onAlert }: AuthViewProps) => {
   const handleForgot = async () => {
     if (!email) return onAlert("Escribe tu correo arriba y vuelve a pulsar. Te mandaré un enlace. ✉️");
     setLoading(true);
-    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
+    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/` });
     setLoading(false);
     onAlert(error ? "No se ha podido enviar el correo. Espera un minuto y prueba otra vez." : "Si hay una cuenta con ese correo, te llegará un enlace para cambiar la contraseña. Mira también en spam. ✉️");
   };
@@ -567,9 +637,7 @@ const AuthView = ({ onAlert }: AuthViewProps) => {
       <CustomStyles />
       <div className="max-w-md mx-auto w-full">
         <div className="text-center mb-10">
-          <div className="w-32 h-32 bg-gradient-to-br from-teal-100 to-teal-50 rounded-[2.5rem] flex items-center justify-center mx-auto mb-6 shadow-[0_10px_30px_rgba(20,184,166,0.15)] animate-float rotate-3">
-            <ChefHat className="text-teal-600 animate-wiggle transform -rotate-3" size={56}/>
-          </div>
+          <img src="/favicon.svg" alt="" width={128} height={128} className="w-32 h-32 mx-auto mb-6 rounded-[1.75rem] shadow-[0_10px_30px_rgba(0,0,0,0.12)]"/>
           <h1 className="text-4xl font-black text-stone-800 mb-2 tracking-tight">{APP_NAME}</h1>
           <p className="text-stone-500 font-medium text-lg">Tu Asistente de Cocina Personal. 🧑‍🍳</p>
         </div>
@@ -598,23 +666,18 @@ const AuthView = ({ onAlert }: AuthViewProps) => {
           </button>
           {!isSignUp && <button onClick={handleForgot} disabled={loading} className="w-full text-center text-teal-700 font-bold text-sm py-2">¿Olvidaste tu contraseña?</button>}
           
-          <div className="relative flex py-4 items-center">
-            <div className="flex-grow border-t border-stone-200"></div>
-            <span className="flex-shrink-0 mx-4 text-stone-500 text-xs font-bold uppercase tracking-widest">O entra con</span>
-            <div className="flex-grow border-t border-stone-200"></div>
-          </div>
-
-          <div className="flex gap-3">
-            <button onClick={() => onAlert("¡Muy pronto! De momento entra con tu email. ✉️")} className="flex-1 py-4 bg-white border border-stone-200 rounded-[1.2rem] font-bold text-sm text-stone-700 flex items-center justify-center gap-2 active:scale-95 transition-all shadow-sm hover:bg-stone-50">
+          {googleReady && <>
+            <div className="flex py-4 items-center">
+              <div className="flex-grow border-t border-stone-200"></div>
+              <span className="flex-shrink-0 mx-4 text-stone-500 text-sm font-bold">o</span>
+              <div className="flex-grow border-t border-stone-200"></div>
+            </div>
+            <button onClick={handleGoogle} disabled={loading} className="w-full py-4 bg-white border border-stone-200 rounded-[1.2rem] font-bold text-stone-700 flex items-center justify-center gap-3 active:scale-95 transition-all shadow-sm hover:bg-stone-50 disabled:opacity-60">
               <svg className="w-5 h-5" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
-              Google
+              Continuar con Google
             </button>
-            <button onClick={() => onAlert("¡Muy pronto! De momento entra con tu email. ✉️")} className="flex-1 py-4 bg-black text-white rounded-[1.2rem] font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-all shadow-sm hover:bg-stone-800">
-              <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.04 2.26-.79 3.59-.79 1.56 0 2.95.69 3.77 1.83-3.21 1.98-2.63 6.01.6 7.24-.71 1.73-1.6 3.42-3.04 3.89zm-4.32-13.6c-.22-2.5 2.04-4.58 4.39-4.68.32 2.59-2.27 4.67-4.39 4.68z"/></svg>
-              Apple
-            </button>
-          </div>
-          
+          </>}
+
           <p onClick={() => setIsSignUp(!isSignUp)} className="text-center text-stone-500 font-bold text-sm cursor-pointer mt-6 hover:text-stone-600 transition-colors">
             {isSignUp ? '¿Ya tienes cuenta? Inicia sesión aquí 👇' : '¿Eres nuevo? Crea tu cuenta con Email 🎁'}
           </p>
@@ -871,7 +934,7 @@ const DashboardView = ({ savings, wasteSaved, totalItems, urgentFoods, onViewPan
             <h2 className="text-6xl font-black tracking-tighter drop-shadow-md">{savings.toFixed(0)}</h2>
             <span className="text-2xl font-bold text-orange-400">€</span>
           </div>
-          <p className="text-stone-300 text-[11px] font-bold mt-3 uppercase tracking-widest">*Estimado frente a comer fuera ({EATING_OUT_PRICE}€ por persona)</p>
+          <p className="text-stone-300 text-[11px] font-bold mt-3 uppercase tracking-widest">*Estimado frente a comer fuera ({EATING_OUT_PRICE}€ por persona, {BREAKFAST_OUT_PRICE}€ el desayuno)</p>
         </div>
         
         <div className="bg-gradient-to-br from-teal-50 to-white p-5 rounded-[2rem] border border-teal-100 shadow-[0_5px_20px_rgba(20,184,166,0.05)] text-center flex flex-col justify-center hover:-translate-y-1 transition-transform duration-300">
@@ -1401,30 +1464,24 @@ interface PlannerProps { gutFriendly: boolean; setGutFriendly: (on: boolean) => 
 const PlannerView = ({ gutFriendly, setGutFriendly, plan, onReset, loading, loadingStartTime, onGenerate, planType, setPlanType, mode, setMode, profile, onViewRecipe, batchConfig, setBatchConfig, onAddMissingToShoppingList, onAlert, onOpenSettings }: PlannerProps) => {
   // Se recuerda lo elegido para no volver a empezar al salir de una receta
   const [saved] = useState(() => { try { return JSON.parse(localStorage.getItem('platoplan_plan_choice') || 'null') || {}; } catch { return {}; } });
-  const [swipePhase, setSwipePhase] = useState<'lunch' | 'dinner' | 'done'>(saved.phase || 'lunch');
-  const [lunchRejected, setLunchRejected] = useState(!!saved.lunchRejected);
-  const [dinnerRejected, setDinnerRejected] = useState(!!saved.dinnerRejected);
+  const phases = MEALS.map(m => m.id).filter(id => plan?.[id]?.title);
+  const [swipePhase, setSwipePhase] = useState<Meal | 'done'>(saved.phase === 'done' || phases.includes(saved.phase) ? saved.phase : phases[0] || 'done');
+  const [rejected, setRejected] = useState<Partial<Record<Meal, boolean>>>(saved.rejected || { lunch: !!saved.lunchRejected, dinner: !!saved.dinnerRejected });
   const [animationClass, setAnimationClass] = useState('');
   
   const [craving, setCraving] = useState('');
 
   useEffect(() => {
-    if (plan?.type === 'daily') localStorage.setItem('platoplan_plan_choice', JSON.stringify({ phase: swipePhase, lunchRejected, dinnerRejected }));
-  }, [plan, swipePhase, lunchRejected, dinnerRejected]);
+    if (plan?.type === 'daily') localStorage.setItem('platoplan_plan_choice', JSON.stringify({ phase: swipePhase, rejected }));
+  }, [plan, swipePhase, rejected]);
 
   const handleSwipe = (direction: 'left' | 'right') => {
     setAnimationClass(direction === 'left' ? 'animate-swipe-left' : 'animate-swipe-right');
     setTimeout(() => {
-      if (direction === 'left') {
-        if (swipePhase === 'lunch') {
-          if (!lunchRejected && plan?.lunch_alt && Object.keys(plan.lunch_alt).length > 0) setLunchRejected(true);
-          else onAlert("¡Esa era la última opción para comer! Dale a '¡Lo quiero!' o genera magia nueva.");
-        } else {
-          if (!dinnerRejected && plan?.dinner_alt && Object.keys(plan.dinner_alt).length > 0) setDinnerRejected(true);
-          else onAlert("¡Última opción de cena! Dale a '¡Lo quiero!' o genera magia nueva.");
-        }
-      } else {
-        if (swipePhase === 'lunch') setSwipePhase('dinner'); else setSwipePhase('done');
+      if (swipePhase !== 'done') {
+        if (direction === 'right') setSwipePhase(phases[phases.indexOf(swipePhase) + 1] || 'done');
+        else if (!rejected[swipePhase] && plan?.[`${swipePhase}_alt`]?.title) setRejected({ ...rejected, [swipePhase]: true });
+        else onAlert(`¡Esa era la última opción de ${MEALS.find(m => m.id === swipePhase)!.name.toLowerCase()}! Dale a '¡Lo quiero!' o genera magia nueva.`);
       }
       setAnimationClass('');
     }, 750); 
@@ -1459,9 +1516,8 @@ const PlannerView = ({ gutFriendly, setGutFriendly, plan, onReset, loading, load
     );
   };
 
-  const finalLunch = plan && (lunchRejected && plan.lunch_alt && Object.keys(plan.lunch_alt).length > 0 ? plan.lunch_alt : plan.lunch);
-  const finalDinner = plan && (dinnerRejected && plan.dinner_alt && Object.keys(plan.dinner_alt).length > 0 ? plan.dinner_alt : plan.dinner);
-  const daysToRender = plan?.type === 'batch' ? plan.days : [{ day: 1, lunch: finalLunch, dinner: finalDinner }];
+  const chosen = (meal: Meal) => (rejected[meal] && plan?.[`${meal}_alt`]) || plan?.[meal];
+  const daysToRender = plan?.type === 'batch' ? plan.days : [{ day: 1, breakfast: chosen('breakfast'), lunch: chosen('lunch'), dinner: chosen('dinner') }];
 
   return (
     <div className="p-6 pt-10 pb-32 animate-in fade-in bg-[#FDFBF7] min-h-full">
@@ -1490,7 +1546,7 @@ const PlannerView = ({ gutFriendly, setGutFriendly, plan, onReset, loading, load
       )}
 
       {plan && !loading && (
-        <button onClick={() => { onReset(); setSwipePhase('lunch'); }} className="w-full mb-8 py-5 bg-rose-50 text-rose-600 font-black rounded-[1.5rem] flex items-center justify-center gap-2 active:scale-95 hover:bg-rose-100 transition-all"><Trash2 size={18}/> Empezar de cero</button>
+        <button onClick={onReset} className="w-full mb-8 py-5 bg-rose-50 text-rose-600 font-black rounded-[1.5rem] flex items-center justify-center gap-2 active:scale-95 hover:bg-rose-100 transition-all"><Trash2 size={18}/> Empezar de cero</button>
       )}
       
       {!plan && !loading && (
@@ -1510,21 +1566,27 @@ const PlannerView = ({ gutFriendly, setGutFriendly, plan, onReset, loading, load
           {planType === 'batch' && (
             <div className="bg-white p-6 rounded-[2rem] border border-stone-100 mb-8 shadow-sm animate-in zoom-in-95 duration-300">
               <p className="font-black text-stone-800 mb-4 text-sm uppercase tracking-widest flex items-center gap-2"><CalendarDays size={16} className="text-orange-500"/> ¿Cuántos días te resuelvo?</p>
-              <div className="flex gap-2 mb-8 overflow-x-auto no-scrollbar pb-2 -mx-2 px-2">
+              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-2 -mx-2 px-2">
                 {[2, 3, 4, 5, 6, 7].map(d => (
                   <button key={d} onClick={() => setBatchConfig({ ...batchConfig, days: d })} className={`w-14 h-14 rounded-[1.2rem] font-black text-xl flex-shrink-0 transition-all duration-300 border-2 active:scale-90 ${batchConfig.days === d ? 'bg-teal-500 text-white border-teal-500 shadow-md transform scale-110' : 'bg-stone-50 border-transparent text-stone-500'}`}>{d}</button>
                 ))}
               </div>
-              <p className="font-black text-stone-800 mb-4 text-sm uppercase tracking-widest flex items-center gap-2"><Utensils size={16} className="text-teal-500"/> ¿Para qué comidas?</p>
-              <div className="flex gap-3">
-                {['lunch', 'dinner'].map((m: any) => (
-                  <button key={m} onClick={() => { const newMeals = batchConfig.meals.includes(m) ? batchConfig.meals.filter((x: any) => x !== m) : [...batchConfig.meals, m]; if (newMeals.length > 0) setBatchConfig({ ...batchConfig, meals: newMeals }); }} className={`flex-1 py-4 rounded-[1.2rem] font-black capitalize transition-all border-2 active:scale-95 ${batchConfig.meals.includes(m) ? 'border-orange-400 bg-orange-50 text-orange-700 shadow-sm' : 'border-transparent bg-stone-50 text-stone-500'}`}>
-                    {m === 'lunch' ? 'Comidas' : 'Cenas'}
-                  </button>
-                ))}
-              </div>
             </div>
           )}
+
+          <div className="bg-white p-6 rounded-[2rem] border border-stone-100 mb-8 shadow-sm">
+            <p className="font-black text-stone-800 mb-4 flex items-center gap-2"><Utensils size={16} className="text-teal-600"/> ¿Para qué comidas?</p>
+            <div className="flex gap-2">
+              {MEALS.map(({ id, name, plural }) => {
+                const on = batchConfig.meals.includes(id);
+                return (
+                  <button key={id} aria-pressed={on} onClick={() => { const meals = on ? batchConfig.meals.filter(x => x !== id) : [...batchConfig.meals, id]; if (meals.length > 0) setBatchConfig({ ...batchConfig, meals }); }} className={`flex-1 py-4 rounded-[1.2rem] text-sm font-black transition-all border-2 active:scale-95 ${on ? 'border-orange-400 bg-orange-50 text-orange-700 shadow-sm' : 'border-transparent bg-stone-50 text-stone-500'}`}>
+                    {planType === 'batch' ? plural : name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="mb-2 flex items-center gap-2">
              <span className="text-xs font-black text-teal-600 bg-teal-50 px-3 py-1 rounded-lg uppercase tracking-widest">Paso 3</span>
@@ -1551,7 +1613,7 @@ const PlannerView = ({ gutFriendly, setGutFriendly, plan, onReset, loading, load
               <input 
                 value={craving} 
                 onChange={e => setCraving(e.target.value)} 
-                placeholder="Ej: Pollo al horno, me apetece alioli..." 
+                placeholder="Ej: Tostada con aguacate, pollo al horno..." 
                 className="w-full p-5 pl-14 bg-white border-2 border-stone-100 shadow-sm rounded-[1.5rem] outline-none font-bold text-stone-700 focus:border-teal-400 transition-all" 
               />
             </div>
@@ -1589,8 +1651,7 @@ const PlannerView = ({ gutFriendly, setGutFriendly, plan, onReset, loading, load
 
           {plan.type === 'daily' && swipePhase !== 'done' && (
              <div className="mt-4">
-               {swipePhase === 'lunch' && renderTinderCard("Tu Comida", finalLunch)}
-               {swipePhase === 'dinner' && renderTinderCard("Tu Cena", finalDinner)}
+               {renderTinderCard(MEALS.find(m => m.id === swipePhase)!.card, chosen(swipePhase))}
              </div>
           )}
 
@@ -1610,26 +1671,16 @@ const PlannerView = ({ gutFriendly, setGutFriendly, plan, onReset, loading, load
                       </div>
                     )}
                     <div className="space-y-3">
-                      {day.lunch && day.lunch.title && (
-                        <div onClick={() => onViewRecipe(day.lunch)} className="bg-stone-50 p-4 rounded-[1.5rem] flex items-center gap-4 cursor-pointer hover:bg-white border border-transparent hover:border-stone-100 active:scale-[0.98] group transition-all">
-                           <div className="w-12 h-12 bg-white rounded-full flex items-center justify-center text-2xl shadow-sm">{getEmojiForRecipe(day.lunch.title)}</div>
+                      {MEALS.map(({ id, name }) => day[id]?.title && (
+                        <div key={id} onClick={() => onViewRecipe(day[id])} className="bg-stone-50 p-4 rounded-[1.5rem] flex items-center gap-4 cursor-pointer hover:bg-white border border-transparent hover:border-stone-100 active:scale-[0.98] group transition-all">
+                           <div className="w-12 h-12 bg-white rounded-full flex items-center justify-center text-2xl shadow-sm">{getEmojiForRecipe(day[id].title)}</div>
                           <div className="flex-1 pr-2">
-                            <span className="text-[11px] font-black text-stone-500 uppercase tracking-widest block mb-0.5">Comida</span>
-                            <h4 className="font-black text-stone-800 text-base leading-tight group-hover:text-teal-600 transition-colors pr-2 pb-1">{day.lunch.title}</h4>
+                            <span className="text-[11px] font-black text-stone-500 uppercase tracking-widest block mb-0.5">{name}</span>
+                            <h4 className="font-black text-stone-800 text-base leading-tight group-hover:text-teal-600 transition-colors pr-2 pb-1">{day[id].title}</h4>
                           </div>
                           <div className="bg-white p-2 rounded-full shadow-sm shrink-0 group-hover:bg-teal-50 transition-colors"><ChevronRight size={18} className="text-stone-500 group-hover:text-teal-600"/></div>
                         </div>
-                      )}
-                      {day.dinner && day.dinner.title && (
-                        <div onClick={() => onViewRecipe(day.dinner)} className="bg-stone-50 p-4 rounded-[1.5rem] flex items-center gap-4 cursor-pointer hover:bg-white border border-transparent hover:border-stone-100 active:scale-[0.98] group transition-all">
-                           <div className="w-12 h-12 bg-white rounded-full flex items-center justify-center text-2xl shadow-sm">{getEmojiForRecipe(day.dinner.title)}</div>
-                          <div className="flex-1 pr-2">
-                            <span className="text-[11px] font-black text-stone-500 uppercase tracking-widest block mb-0.5">Cena</span>
-                            <h4 className="font-black text-stone-800 text-base leading-tight group-hover:text-teal-600 transition-colors pr-2 pb-1">{day.dinner.title}</h4>
-                          </div>
-                          <div className="bg-white p-2 rounded-full shadow-sm shrink-0 group-hover:bg-teal-50 transition-colors"><ChevronRight size={18} className="text-stone-500 group-hover:text-teal-600"/></div>
-                        </div>
-                      )}
+                      ))}
                     </div>
                   </div>
                 ))}
@@ -2000,7 +2051,12 @@ export default function App() {
   const [planType, setPlanType] = useState<'daily' | 'batch'>('daily');
   const [gutFriendly, setGutFriendlyState] = useState(() => localStorage.getItem('platoplan_gut') === '1');
   const setGutFriendly = (on: boolean) => { setGutFriendlyState(on); localStorage.setItem('platoplan_gut', on ? '1' : '0'); };
-  const [batchConfig, setBatchConfig] = useState<BatchConfig>({ days: 3, meals: ['lunch', 'dinner'] });
+  const [batchConfig, setBatchConfig] = useState<BatchConfig>(() => {
+    let meals: Meal[] = [];
+    try { meals = MEALS.map(m => m.id).filter(id => JSON.parse(localStorage.getItem('platoplan_meals') || '[]').includes(id)); } catch (e) {}
+    return { days: 3, meals: meals.length > 0 ? meals : MEALS.map(m => m.id) };
+  });
+  useEffect(() => { localStorage.setItem('platoplan_meals', JSON.stringify(batchConfig.meals)); }, [batchConfig.meals]);
   const [showConfirm, setShowConfirm] = useState(false);
   
   const [showGlobalSettings, setShowGlobalSettings] = useState(false);
@@ -2040,6 +2096,11 @@ export default function App() {
   }, []);
 
   const [recovering, setRecovering] = useState(CAME_FROM_RECOVERY);
+  useEffect(() => {
+    if (!LINK_ERROR) return;
+    setAlertMessage(LINK_ERROR);
+    window.history.replaceState(null, '', window.location.pathname);
+  }, []);
   const [consentRequest, setConsentRequest] = useState<(() => void) | null>(null);
   const hasHealthConsent = !!user?.user_metadata?.health_consent_at;
   const setHealthConsent = async (accepted: boolean) => {
@@ -2234,10 +2295,8 @@ export default function App() {
     } else if ('chefError' in data) {
       setAlertMessage(data.chefError);
     } else {
-      if (data.lunch) data.lunch.id = Date.now().toString() + "-L";
-      if (data.dinner) data.dinner.id = Date.now().toString() + "-D";
-      if (data.lunch_alt) data.lunch_alt.id = Date.now().toString() + "-LA";
-      if (data.dinner_alt) data.dinner_alt.id = Date.now().toString() + "-DA";
+      const planId = Date.now().toString();
+      MEALS.forEach(({ id }) => ([id, `${id}_alt`] as const).forEach(key => { const recipe = data[key]; if (recipe) recipe.id = `${planId}-${key}`; }));
       localStorage.removeItem('platoplan_plan_choice');
       setPlan(data); localStorage.setItem('platoplan_current_plan', JSON.stringify(data));
     }
@@ -2260,7 +2319,7 @@ export default function App() {
       const alreadyCounted = cookedToday.titles.includes(selectedRecipe.title);
       if (!alreadyCounted) localStorage.setItem('platoplan_cooked_today', JSON.stringify({ date: today, titles: [...cookedToday.titles, selectedRecipe.title] }));
 
-      const newSavings = alreadyCounted ? savings : savings + Math.max(0, (EATING_OUT_PRICE * profile.people) - (Number(selectedRecipe.priceEstimate) || 0));
+      const newSavings = alreadyCounted ? savings : savings + Math.max(0, ((selectedRecipe.meal === 'breakfast' ? BREAKFAST_OUT_PRICE : EATING_OUT_PRICE) * profile.people) - (Number(selectedRecipe.priceEstimate) || 0));
       const newWaste = alreadyCounted ? wasteSaved : wasteSaved + (Number(selectedRecipe.wasteValue) || 0);
       const safeId = selectedRecipe.id || Date.now().toString();
       const isAlreadyInHistory = history.some(h => h.id === safeId || (h.title === selectedRecipe.title && h.date === new Date().toLocaleDateString()));
@@ -2380,7 +2439,7 @@ export default function App() {
         {view === 'pantry' && <PantryView ingredients={ingredients} setIngredients={updatePantry} onAlert={setAlertMessage} />}
         {view === 'shopping' && <ShoppingView sharing={canShare && <SharedList household={household} onChange={changeHousehold} />} list={shoppingList} allergies={profile.allergies} diet={profile.style} setList={updateList} onAlert={setAlertMessage} />}
         {view === 'history' && <HistoryView history={history} onDeleteAll={handleClearHistory} onDeleteRecipe={handleDeleteRecipe} onViewRecipe={(r: Recipe) => openRecipe(r, 'history')} />}
-        {view === 'planner' && <PlannerView key={plan ? plan.lunch?.id || 'tandas' : 'sin-menu'} gutFriendly={gutFriendly} setGutFriendly={setGutFriendly} plan={plan} onReset={() => { localStorage.removeItem('platoplan_plan_choice'); setPlan(null); localStorage.removeItem('platoplan_current_plan'); }} loading={loading} loadingStartTime={loadingStartTime} onGenerate={generate} planType={planType} setPlanType={setPlanType} batchConfig={batchConfig} setBatchConfig={setBatchConfig} mode={mode} setMode={setMode} profile={profile} onViewRecipe={(r: Recipe) => openRecipe(r, 'planner')} onAddMissingToShoppingList={handleAddMissingToShoppingList} onAlert={setAlertMessage} onOpenSettings={() => setShowGlobalSettings(true)} />}
+        {view === 'planner' && <PlannerView key={plan ? (plan.breakfast || plan.lunch || plan.dinner)?.id || 'tandas' : 'sin-menu'} gutFriendly={gutFriendly} setGutFriendly={setGutFriendly} plan={plan} onReset={() => { localStorage.removeItem('platoplan_plan_choice'); setPlan(null); localStorage.removeItem('platoplan_current_plan'); }} loading={loading} loadingStartTime={loadingStartTime} onGenerate={generate} planType={planType} setPlanType={setPlanType} batchConfig={batchConfig} setBatchConfig={setBatchConfig} mode={mode} setMode={setMode} profile={profile} onViewRecipe={(r: Recipe) => openRecipe(r, 'planner')} onAddMissingToShoppingList={handleAddMissingToShoppingList} onAlert={setAlertMessage} onOpenSettings={() => setShowGlobalSettings(true)} />}
         
         {view === 'recipe-detail' && (
           <RecipeDetail 
