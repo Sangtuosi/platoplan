@@ -13,7 +13,7 @@ import {
 import { APP_NAME, SUPPORT_EMAIL } from './brand';
 import { NUTRITION_FORMAT, NUTRITION_RULE, WEEKLY_PLANTS, fermentedIn, logPlants, plantsIn, plantsThisWeek, prebioticsIn, readNutrition } from './nutrition';
 import { estimateExpiry, expiryLabel, isExpired, withCurrentStatus, type ExpiryStatus } from './expiry';
-import { ALLERGENS, findConflicts, findForbidden, isForbiddenFood, labelledAllergies, needsLabelCheck } from './allergens';
+import { ALLERGENS, findConflicts, findForbidden, isForbiddenFood, labelledAllergies, mayHidePeanut, needsLabelCheck } from './allergens';
 
 // --- 1. CONFIGURACIÓN DE SERVIDORES Y PRODUCCIÓN ---
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || '';
@@ -293,6 +293,8 @@ const calculateSubstitute = async (originalIngredient: string, newIngredient: st
 
 const asAllergyList = (allergies: unknown): string[] => Array.isArray(allergies) ? allergies : typeof allergies === 'string' ? [allergies] : [];
 
+const describeConflicts = (plan: MealPlan, allergies: string[], diet: string) => findConflicts(plan, allergies, diet).map(c => { const foods = c.foods.join(', '); return foods === c.name.toLowerCase() ? foods : `${foods} (por: ${c.name})`; }).join('; ');
+
 const generateRealPlan = async (
   ingredients: Ingredient[],
   profile: UserProfile,
@@ -301,7 +303,7 @@ const generateRealPlan = async (
   batchConfig: BatchConfig,
   craving: string,
   gutFriendly: boolean
-): Promise<MealPlan | { unsafe: string } | { chefError: string }> => {
+): Promise<MealPlan | { unsafe: string; plan: MealPlan } | { chefError: string }> => {
   try {
     // Lo que choca con una alergia o con la dieta no llega al Chef, aunque esté en la nevera
     ingredients = ingredients.filter(i => !isExpired(i) && isForbiddenFood(i.name, asAllergyList(profile.allergies), profile.style).length === 0);
@@ -349,25 +351,23 @@ const generateRealPlan = async (
       jsonSchema = `ESTRUCTURA JSON EXACTA: { "type": "batch", "batch_masterclass": { "intro": "Resumen", "storage_tips": ["..."], "step_by_step": [{"phase": "Fase", "tasks": ["..."]}] }, "days": [ { "day": 1, ${recipeKeys(false)} } ], "shopping_list": ["Ingrediente 1"] }`;
     }
 
-    // 'Frutos secos' en genérico puede incluir cacahuete: con esa alergia hay que nombrar cada uno
     const nutsForbidden = isForbiddenFood('Frutos secos', safeAllergies, profile.style).length > 0;
-    const nutsInstruction = nutsForbidden ? " No uses 'frutos secos' en genérico ni mezclas de frutos secos." : '';
+    const nutsInstruction = mayHidePeanut('Frutos secos', safeAllergies) ? " Si usas frutos secos que no estén en INGREDIENTES, nombra cuáles (nueces, almendras...), nunca una mezcla." : '';
     const gutInstruction = gutFriendly
       ? `\nMICROBIOTA: busca variedad de vegetales, legumbres, integrales, ${nutsForbidden ? 'semillas' : 'frutos secos o semillas'} y fibra. Si encaja, añade un fermentado (yogur, kéfir, chucrut, kimchi, miso) al final y sin cocinarlo. Respeta por encima de todo las alergias, la dieta y ${mode === 'aprovechamiento' ? 'los ingredientes disponibles' : 'la dieta médica'}.`
       : '';
     const basePrompt = `Chef Experto. PERFIL: ${profile.style}. PAX: ${profile.people}. ALERGIAS Y ALIMENTOS PROHIBIDOS (no los uses nunca, ni sus derivados ni trazas): ${allergiesText}.${nutsInstruction} INGREDIENTES: ${context}. ${taskPrompt} ${commonRules} ${cravingInstruction} ${dietInstruction} \nRecipe format: {"title":"","description":"","health_benefit":"","time":"","calories":0,"ingredients":[""],"steps":[""],"priceEstimate":0,"wasteValue":0,${NUTRITION_FORMAT}}\n${NUTRITION_RULE}${gutInstruction}`;
     const fullPrompt = basePrompt + "\n" + jsonSchema;
 
-    // Si el Chef se salta una alergia o la dieta, se le corrige una vez; si insiste, no se enseña el menú
+    // Si el Chef se salta una alergia o la dieta, se le corrige una vez; si insiste, decide la persona
     let parsed: MealPlan = parseChefJson(await askChef(fullPrompt, { json: true }));
-    const describe = (plan: MealPlan) => findConflicts(plan, safeAllergies, profile.style).map(c => `${c.foods.join(', ')} (por: ${c.name})`).join('; ');
+    const describe = (plan: MealPlan) => describeConflicts(plan, safeAllergies, profile.style);
     let forbidden = describe(parsed);
     if (forbidden.length > 0) {
       parsed = parseChefJson(await askChef(`${fullPrompt}\n\nCORRECCIÓN OBLIGATORIA: tu propuesta anterior incluía algo prohibido: ${forbidden}. Repite el menú sin usarlo ni nombrarlo en ingredientes, pasos, títulos ni lista de la compra.`, { json: true }));
       forbidden = describe(parsed);
       if (forbidden.length > 0) {
         if (POSTHOG_KEY) posthog.capture('plan_rejected_unsafe');
-        return { unsafe: forbidden };
       }
     }
     // Fuera lo que no se ha pedido, y cada receta sabe a qué comida pertenece
@@ -379,7 +379,7 @@ const generateRealPlan = async (
     if (Array.isArray(parsed.days)) parsed.days.forEach(tidy);
     if (![parsed, ...(Array.isArray(parsed.days) ? parsed.days : [])].some(day => MEALS.some(m => day[m.id]))) throw new Error('Menú sin recetas');
     if (POSTHOG_KEY) posthog.capture('plan_generated', { mode, planType, meals: batchConfig.meals, days: batchConfig.days, has_craving: !!craving, has_diet: !!profile.dietContext });
-    return parsed;
+    return forbidden ? { unsafe: forbidden, plan: parsed } : parsed;
   } catch (error: any) {
     console.error("Error silencioso del motor:", error);
     if (POSTHOG_KEY) posthog.capture('plan_generation_error', { error: error.message });
@@ -406,6 +406,23 @@ const CustomAlert = ({ message, onClose }: { message: string, onClose: () => voi
     </div>
   );
 };
+
+interface Question { title: string; message: string; options: { label: string; onPick: () => void }[]; }
+const QuestionModal = ({ question, onClose }: { question: Question; onClose: () => void }) => (
+  <div role="dialog" aria-modal="true" aria-label={question.title} className="fixed inset-0 bg-stone-900/40 backdrop-blur-sm flex items-center justify-center p-6 z-[200] animate-in fade-in duration-300">
+    <div className="glass-modal w-full max-w-sm max-h-full overflow-y-auto rounded-[2rem] p-8 shadow-[0_20px_60px_rgba(0,0,0,0.15)] text-center border border-white/50">
+      <div className="text-4xl mb-4">⚠️</div>
+      <h2 className="text-stone-800 font-black text-xl mb-3">{question.title}</h2>
+      <p className="text-stone-600 font-medium mb-6 leading-relaxed">{question.message}</p>
+      <div className="flex flex-col gap-3">
+        {question.options.map((o, i) => (
+          <button key={o.label} onClick={() => { onClose(); o.onPick(); }} className={`w-full py-4 px-4 rounded-[1.2rem] font-black text-sm active:scale-95 transition-all ${i === 0 ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 border border-stone-200'}`}>{o.label}</button>
+        ))}
+        <button onClick={onClose} className="w-full py-2 text-sm font-bold text-stone-500 underline">Cancelar</button>
+      </div>
+    </div>
+  </div>
+);
 
 const CustomConfirm = ({ message, onConfirm, onCancel }: { message: string, onConfirm: () => void, onCancel: () => void }) => {
   if (!message) return null;
@@ -1465,8 +1482,8 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
   );
 };
 
-interface PlannerProps { leftOut: Ingredient[]; gutFriendly: boolean; setGutFriendly: (on: boolean) => void; plan: MealPlan | null; onReset: () => void; loading: boolean; loadingStartTime: number; onGenerate: (craving: string) => void; planType: 'daily'|'batch'; setPlanType: (t: 'daily'|'batch') => void; mode: 'aprovechamiento'|'chef'; setMode: (m: 'aprovechamiento'|'chef') => void; profile: UserProfile; onViewRecipe: (r: Recipe) => void; batchConfig: BatchConfig; setBatchConfig: (c: BatchConfig) => void; onAddMissingToShoppingList: (i: string[]) => void; onAlert: (m:string)=>void; onOpenSettings: () => void; }
-const PlannerView = ({ leftOut, gutFriendly, setGutFriendly, plan, onReset, loading, loadingStartTime, onGenerate, planType, setPlanType, mode, setMode, profile, onViewRecipe, batchConfig, setBatchConfig, onAddMissingToShoppingList, onAlert, onOpenSettings }: PlannerProps) => {
+interface PlannerProps { leftOut: Ingredient[]; mixes: { name: string; use?: boolean; onToggle: () => void }[]; gutFriendly: boolean; setGutFriendly: (on: boolean) => void; plan: MealPlan | null; onReset: () => void; loading: boolean; loadingStartTime: number; onGenerate: (craving: string) => void; planType: 'daily'|'batch'; setPlanType: (t: 'daily'|'batch') => void; mode: 'aprovechamiento'|'chef'; setMode: (m: 'aprovechamiento'|'chef') => void; profile: UserProfile; onViewRecipe: (r: Recipe) => void; batchConfig: BatchConfig; setBatchConfig: (c: BatchConfig) => void; onAddMissingToShoppingList: (i: string[]) => void; onAlert: (m:string)=>void; onOpenSettings: () => void; }
+const PlannerView = ({ leftOut, mixes, gutFriendly, setGutFriendly, plan, onReset, loading, loadingStartTime, onGenerate, planType, setPlanType, mode, setMode, profile, onViewRecipe, batchConfig, setBatchConfig, onAddMissingToShoppingList, onAlert, onOpenSettings }: PlannerProps) => {
   // Se recuerda lo elegido para no volver a empezar al salir de una receta
   const [saved] = useState(() => { try { return JSON.parse(localStorage.getItem('platoplan_plan_choice') || 'null') || {}; } catch { return {}; } });
   const phases = MEALS.map(m => m.id).filter(id => plan?.[id]?.title);
@@ -1475,6 +1492,7 @@ const PlannerView = ({ leftOut, gutFriendly, setGutFriendly, plan, onReset, load
   const [animationClass, setAnimationClass] = useState('');
   
   const [craving, setCraving] = useState('');
+  const planConflicts = useMemo(() => plan ? describeConflicts(plan, asAllergyList(profile.allergies), profile.style) : '', [plan, profile]);
 
   useEffect(() => {
     if (plan?.type === 'daily') localStorage.setItem('platoplan_plan_choice', JSON.stringify({ phase: swipePhase, rejected }));
@@ -1638,6 +1656,13 @@ const PlannerView = ({ leftOut, gutFriendly, setGutFriendly, plan, onReset, load
             </p>
           )}
 
+          {mixes.filter(m => m.use !== undefined).map(m => (
+            <div key={m.name} className="flex items-center justify-between gap-3 bg-amber-50 border border-amber-200 text-amber-950 text-sm font-medium p-4 mb-8 rounded-[1.5rem]">
+              <span>{m.use ? <>⚠️ Usaré <b>{m.name}</b>, porque has mirado la etiqueta.</> : <>No usaré <b>{m.name}</b>, por si lleva cacahuete.</>}</span>
+              <button onClick={m.onToggle} className="shrink-0 font-black underline p-2">Cambiar</button>
+            </div>
+          ))}
+
           <button onClick={() => onGenerate(craving)} className="w-full bg-stone-900 text-white py-6 rounded-[2rem] font-black text-xl shadow-[0_15px_40px_rgba(0,0,0,0.25)] active:scale-95 flex items-center justify-center gap-3 overflow-hidden group hover:bg-black hover:shadow-[0_20px_50px_rgba(0,0,0,0.3)] transition-all">
             <ChefHat size={24} className="group-hover:animate-wiggle"/> <span className="relative z-10">¡Que surja la Magia! ✨</span>
             <div className="animate-shimmer absolute inset-0 opacity-20"></div>
@@ -1649,6 +1674,12 @@ const PlannerView = ({ leftOut, gutFriendly, setGutFriendly, plan, onReset, load
 
       {plan && !loading && (
         <div className="space-y-6 animate-in slide-in-from-bottom-8">
+          {planConflicts && (
+            <div role="alert" className="px-5 py-4 bg-rose-50 rounded-[1.5rem] border-2 border-rose-300 text-rose-900">
+              <p className="font-black mb-1">🚫 Este menú no encaja con lo que evitas</p>
+              <p className="text-sm font-medium leading-relaxed">Lleva: {planConflicts}. No lo cocines sin cambiar esos ingredientes.</p>
+            </div>
+          )}
           {plan.shopping_list && plan.shopping_list.length > 0 && (
             <div className="bg-gradient-to-br from-orange-50 to-orange-100 p-6 rounded-[2rem] border border-orange-200 shadow-sm flex flex-col items-center text-center mb-6 animate-fade-slide">
               <ShoppingBag className="text-orange-500 mb-3 animate-bounce" size={32}/>
@@ -2112,6 +2143,10 @@ export default function App() {
     setAlertMessage(LINK_ERROR);
     window.history.replaceState(null, '', window.location.pathname);
   }, []);
+  const [question, setQuestion] = useState<Question | null>(null);
+  // Respuesta a "¿uso esta mezcla?" por alimento, para no preguntar cada vez
+  const [mixChoice, setMixChoiceState] = useState<Record<string, boolean>>(() => { try { return JSON.parse(localStorage.getItem('platoplan_mix_choice') || 'null') || {}; } catch { return {}; } });
+  const setMixChoice = (choice: Record<string, boolean>) => { setMixChoiceState(choice); localStorage.setItem('platoplan_mix_choice', JSON.stringify(choice)); };
   const [consentRequest, setConsentRequest] = useState<(() => void) | null>(null);
   const hasHealthConsent = !!user?.user_metadata?.health_consent_at;
   const setHealthConsent = async (accepted: boolean) => {
@@ -2298,25 +2333,47 @@ export default function App() {
 
   const leftOut = useMemo(() => ingredients.filter(i => !isExpired(i) && isForbiddenFood(i.name, asAllergyList(profile.allergies), profile.style).length > 0), [ingredients, profile]);
 
-  const generate = useCallback(async (cravingText: string = '', consentJustGiven = false) => {
+  const mixes = useMemo(() => ingredients.filter(i => !isExpired(i) && !leftOut.includes(i) && mayHidePeanut(i.name, asAllergyList(profile.allergies))), [ingredients, profile, leftOut]);
+
+  const showPlan = (data: MealPlan) => {
+    const planId = Date.now().toString();
+    MEALS.forEach(({ id }) => ([id, `${id}_alt`] as const).forEach(key => { const recipe = data[key]; if (recipe) recipe.id = `${planId}-${key}`; }));
+    localStorage.removeItem('platoplan_plan_choice');
+    setPlan(data); localStorage.setItem('platoplan_current_plan', JSON.stringify(data));
+  };
+
+  const generate = async (cravingText: string = '', consentJustGiven = false, choice = mixChoice) => {
     if (!hasHealthConsent && !consentJustGiven) return setConsentRequest(() => () => generate(cravingText, true));
+    const unanswered = mixes.filter(i => choice[i.id] === undefined);
+    if (unanswered.length > 0) {
+      const names = unanswered.map(i => i.name.trim()).join(', ');
+      const answer = (use: boolean) => () => {
+        const next = { ...choice, ...Object.fromEntries(unanswered.map(i => [i.id, use])) };
+        setMixChoice(next); generate(cravingText, true, next);
+      };
+      return setQuestion({
+        title: `En tu nevera hay: ${names}`,
+        message: 'El cacahuete no es un fruto seco, pero muchas mezclas lo llevan o tienen trazas. Mira la etiqueta: ¿lo uso en el menú?',
+        options: [{ label: 'Sí, úsalo: lo he mirado', onPick: answer(true) }, { label: 'No, sigue sin él', onPick: answer(false) }]
+      });
+    }
     const usable = ingredients.filter(i => !isExpired(i));
-    if (mode === 'aprovechamiento' && usable.length > 0 && leftOut.length === usable.length) return setAlertMessage("Nada de lo que hay en tu nevera encaja con tus alergias o tu dieta. Añade otros alimentos o usa el Modo Chef. 🛡️");
+    const toUse = usable.filter(i => !leftOut.includes(i) && !(mixes.includes(i) && !choice[i.id]));
+    if (mode === 'aprovechamiento' && usable.length > 0 && toUse.length === 0) return setAlertMessage(`Lo que hay en tu nevera no encaja con tus alergias o tu dieta, o has pedido no usarlo: ${usable.map(i => i.name.trim()).join(', ')}. Añade otros alimentos o usa el Modo Chef. 🛡️`);
     if (mode === 'aprovechamiento' && usable.length === 0) return setAlertMessage(ingredients.length === 0 ? "¡Tu nevera está vacía! Añade algo para hacer magia de aprovechamiento. 🧊" : "Todo lo de tu nevera ha pasado su fecha. Revísalo o cambia la fecha antes de cocinar. 🗓️");
-    setLoading(true); setLoadingStartTime(Date.now()); 
-    const data = await generateRealPlan(ingredients, profile, mode, planType, batchConfig, cravingText, gutFriendly);
+    setLoading(true); setLoadingStartTime(Date.now());
+    const data = await generateRealPlan(toUse, profile, mode, planType, batchConfig, cravingText, gutFriendly);
     if ('unsafe' in data) {
-      setAlertMessage(`El Chef no ha conseguido un menú que respete tus alergias y tu dieta, así que no te lo enseño. Ha propuesto: ${data.unsafe}. Prueba otra vez. 🛡️`);
+      setQuestion({
+        title: 'Este menú no encaja contigo',
+        message: `El Chef ha usado: ${data.unsafe}. ¿Qué hago?`,
+        options: [{ label: 'Prueba con otro menú', onPick: () => generate(cravingText, true, choice) }, { label: 'Enséñamelo, yo cambio el ingrediente', onPick: () => showPlan(data.plan) }]
+      });
     } else if ('chefError' in data) {
       setAlertMessage(data.chefError);
-    } else {
-      const planId = Date.now().toString();
-      MEALS.forEach(({ id }) => ([id, `${id}_alt`] as const).forEach(key => { const recipe = data[key]; if (recipe) recipe.id = `${planId}-${key}`; }));
-      localStorage.removeItem('platoplan_plan_choice');
-      setPlan(data); localStorage.setItem('platoplan_current_plan', JSON.stringify(data));
-    }
+    } else showPlan(data);
     setLoading(false);
-  }, [ingredients, profile, mode, planType, batchConfig, hasHealthConsent, gutFriendly, leftOut]);
+  };
 
   const handleCookDone = useCallback(async (consumed: string[]) => {
     if (selectedRecipe) {
@@ -2418,6 +2475,7 @@ export default function App() {
     <div className="h-[100dvh] bg-[#FDFBF7] flex flex-col font-sans max-w-md mx-auto shadow-2xl relative overflow-hidden text-stone-800 selection:bg-teal-200">
       <CustomAlert message={alertMessage} onClose={() => setAlertMessage('')} />
       {consentRequest && <HealthConsentModal onClose={() => setConsentRequest(null)} onAccept={async () => { const next = consentRequest; setConsentRequest(null); if (await setHealthConsent(true)) next(); }} />}
+      {question && <QuestionModal question={question} onClose={() => setQuestion(null)} />}
       {confirmAction && <CustomConfirm message={confirmAction.message} onConfirm={confirmAction.onConfirm} onCancel={() => setConfirmAction(null)} />}
 
       {/* 🚀 MODAL DE PAGO (PAYWALL VIP) */}
@@ -2454,7 +2512,7 @@ export default function App() {
         {view === 'pantry' && <PantryView ingredients={ingredients} setIngredients={updatePantry} onAlert={setAlertMessage} />}
         {view === 'shopping' && <ShoppingView sharing={canShare && <SharedList household={household} onChange={changeHousehold} />} list={shoppingList} allergies={profile.allergies} diet={profile.style} setList={updateList} onAlert={setAlertMessage} />}
         {view === 'history' && <HistoryView history={history} onDeleteAll={handleClearHistory} onDeleteRecipe={handleDeleteRecipe} onViewRecipe={(r: Recipe) => openRecipe(r, 'history')} />}
-        {view === 'planner' && <PlannerView key={plan ? (plan.breakfast || plan.lunch || plan.dinner)?.id || 'tandas' : 'sin-menu'} leftOut={leftOut} gutFriendly={gutFriendly} setGutFriendly={setGutFriendly} plan={plan} onReset={() => { localStorage.removeItem('platoplan_plan_choice'); setPlan(null); localStorage.removeItem('platoplan_current_plan'); }} loading={loading} loadingStartTime={loadingStartTime} onGenerate={generate} planType={planType} setPlanType={setPlanType} batchConfig={batchConfig} setBatchConfig={setBatchConfig} mode={mode} setMode={setMode} profile={profile} onViewRecipe={(r: Recipe) => openRecipe(r, 'planner')} onAddMissingToShoppingList={handleAddMissingToShoppingList} onAlert={setAlertMessage} onOpenSettings={() => setShowGlobalSettings(true)} />}
+        {view === 'planner' && <PlannerView key={plan ? (plan.breakfast || plan.lunch || plan.dinner)?.id || 'tandas' : 'sin-menu'} leftOut={leftOut} mixes={mixes.map(i => ({ name: i.name.trim(), use: mixChoice[i.id], onToggle: () => setMixChoice({ ...mixChoice, [i.id]: !mixChoice[i.id] }) }))} gutFriendly={gutFriendly} setGutFriendly={setGutFriendly} plan={plan} onReset={() => { localStorage.removeItem('platoplan_plan_choice'); setPlan(null); localStorage.removeItem('platoplan_current_plan'); }} loading={loading} loadingStartTime={loadingStartTime} onGenerate={generate} planType={planType} setPlanType={setPlanType} batchConfig={batchConfig} setBatchConfig={setBatchConfig} mode={mode} setMode={setMode} profile={profile} onViewRecipe={(r: Recipe) => openRecipe(r, 'planner')} onAddMissingToShoppingList={handleAddMissingToShoppingList} onAlert={setAlertMessage} onOpenSettings={() => setShowGlobalSettings(true)} />}
         
         {view === 'recipe-detail' && (
           <RecipeDetail 

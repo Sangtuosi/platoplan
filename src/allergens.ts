@@ -14,7 +14,8 @@ const FISH = ['pescado', 'salmon', 'atun', 'merluza', 'bacalao', 'dorada', 'lubi
 const SHELLFISH = ['marisco', 'gamba', 'langostino', 'camaron', 'cigala', 'bogavante', 'langosta', 'cangrejo', 'mejillon', 'almeja', 'berberecho', 'ostra', 'vieira', 'navajas', 'calamar', 'sepia', 'pulpo', 'chipiron', 'surimi', 'percebe', 'necora', 'zamburina', 'buey de mar'];
 const DAIRY = ['leche', 'queso', 'quesito', 'nata', 'yogur', 'mantequilla', 'mozzarella', 'parmesano', 'ricotta', 'requeson', 'feta', 'kefir', 'cuajada', 'bechamel', 'mascarpone', 'cheddar', 'burrata', 'manchego', 'gorgonzola', 'suero de leche'];
 const EGG = ['huevo', 'clara', 'mayonesa', 'merengue'];
-const PEANUT = ['cacahuete', 'cacahuate', 'mani', 'peanut', 'satay', 'mole', 'frutos secos'];
+const PEANUT = ['cacahuete', 'cacahuate', 'mani', 'peanut', 'satay', 'mole'];
+const PEANUT_KEY = /cacah|cacag|cacaue|cacaho|\bmani(es)?\b/;
 const SAFE_DAIRY = /\b(leche|bebida|yogur|nata|crema) (de )?(coco|almendras?|soja|avena|arroz|avellanas?)\b|\b(mantequilla|manteca) de (cacahuete|almendras?|cacao|anacardos?)\b/g;
 const SAFE_BEEF = /\bbuey de mar\b|\bcarne picada de (pollo|pavo|cerdo|soja)\b/g;
 const SAFE_PORK = /\bjamon (cocido )?de (pavo|pollo|pato)\b/g;
@@ -29,7 +30,7 @@ const RULES: { key: RegExp; words: string[]; safe?: RegExp; marker?: RegExp }[] 
   { key: /marisco|crustaceo|molusco/, words: SHELLFISH },
   { key: /pescado/, words: FISH },
   { key: /frutos? secos?|frutos de cascara|nuez|nueces|almendra|avellana|pistacho|anacardo/, safe: /\bnuez moscada\b/g, words: ['frutos secos', 'nuez', 'nueces', 'almendra', 'avellana', 'pistacho', 'anacardo', 'pinon', 'macadamia', 'pecana', 'praline', 'mazapan', 'turron', 'pesto', 'gianduja', ...PEANUT] },
-  { key: /cacah|cacag|cacaue|cacaho|\bmani(es)?\b/, words: PEANUT },
+  { key: PEANUT_KEY, words: PEANUT },
   { key: /mostaza/, words: ['mostaza', 'dijon'] },
   { key: /altramu|lupino/, words: ['altramuz', 'altramuces', 'lupino'] },
   { key: /sulfito/, words: ['sulfito', 'vino', 'vinagre', 'orejones', 'sidra', 'mosto'] },
@@ -94,6 +95,10 @@ export const findConflicts = (plan: PlanLike, allergies: string[], diet: string)
 
 /** Devuelve los nombres de las alergias o dietas que el menú no respeta. */
 export const findForbidden = (plan: PlanLike, allergies: string[], diet: string): string[] => findConflicts(plan, allergies, diet).map(c => c.name);
+
+// El cacahuete es una legumbre, no un fruto seco, pero muchas mezclas lo llevan: hay que preguntar.
+export const mayHidePeanut = (food: string, allergies: string[]): boolean =>
+  allergies.some(a => PEANUT_KEY.test(normalize(a))) && /\bfrutos secos\b/.test(normalize(food)) && !/\bsin cacahuetes?\b/.test(normalize(food));
 
 export const isForbiddenFood = (food: string, allergies: string[], diet: string) => findForbidden({ shopping_list: [food] }, allergies, diet);
 
