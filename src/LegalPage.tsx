@@ -13,7 +13,7 @@ const PAGES: Record<string, { title: string; body: ReactNode }> = {
       <p>El responsable de tus datos en {APP_NAME} es {owner}. Contacto: {contact}.</p>
       <H>Qué datos usamos</H>
       <ul className="list-disc pl-5 space-y-2">
-        <li>Tu correo y tu contraseña (cifrada), para que entres en tu cuenta.</li>
+        <li>Tu correo y tu contraseña (cifrada), para que entres en tu cuenta. Si entras con Google, Google nos da tu correo, tu nombre y tu foto de perfil, y nunca tu contraseña.</li>
         <li>Tu perfil: comensales, edades, tipo de dieta y alimentos que evitas.</li>
         <li>Tu nevera, tu lista de la compra, tus recetas y tu ahorro estimado. Si compartes la lista, las personas con tu código la ven y pueden cambiarla.</li>
         <li>Las fotos y los PDF que subes. Nosotros no los guardamos: se envían a Google para leerlos. El resumen de tu dieta se queda en tu dispositivo.</li>
@@ -25,6 +25,7 @@ const PAGES: Record<string, { title: string; body: ReactNode }> = {
       <ul className="list-disc pl-5 space-y-2">
         <li>Supabase: cuentas y base de datos.</li>
         <li>Vercel: alojamiento de la web.</li>
+        <li>Google: el acceso con tu cuenta de Google, si lo eliges.</li>
         <li>Google Gemini: crea los menús y lee las fotos y los PDF.</li>
         <li>PostHog: estadísticas de uso.</li>
         <li>OneSignal: avisos en el móvil.</li>
