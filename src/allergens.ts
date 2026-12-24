@@ -1,7 +1,7 @@
 // Comprueba los ingredientes que propone la IA contra las alergias y la dieta.
 // Es una red de seguridad por palabras: reduce errores, pero no garantiza que un plato sea apto.
 
-interface RecipeLike { title?: unknown; ingredients?: unknown; steps?: unknown; }
+interface RecipeLike { title?: unknown; ingredients?: unknown; steps?: unknown; to_buy?: unknown; }
 type DayLike = { breakfast?: RecipeLike; lunch?: RecipeLike; dinner?: RecipeLike };
 interface PlanLike extends DayLike { breakfast_alt?: RecipeLike; lunch_alt?: RecipeLike; dinner_alt?: RecipeLike; days?: DayLike[]; shopping_list?: unknown; batch_masterclass?: { step_by_step?: unknown }; }
 interface Rule { name: string; words: string[]; safe?: RegExp; } // safe: expresiones que no cuentan como ese alimento
@@ -87,7 +87,7 @@ export const findConflicts = (plan: PlanLike, allergies: string[], diet: string,
     const texts = [...shopping];
     recipes.forEach(recipe => {
       const ingredients = asList(recipe.ingredients);
-      texts.push(...ingredients);
+      texts.push(...ingredients, ...asList(recipe.to_buy));
       // Si usa una versión apta ("pan sin gluten"), los pasos dirán solo "pan": no es un error.
       const usesSafeVersion = ingredients.some(text => check.marker?.test(text) || (check.safe && text.search(check.safe) >= 0));
       if (!usesSafeVersion) texts.push(normalize(recipe.title ?? ''), ...asList(recipe.steps));

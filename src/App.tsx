@@ -152,10 +152,10 @@ const getSafeString = (val: any): string => {
 type IngredientCat = 'veg' | 'protein' | 'dairy' | 'pantry';
 
 interface Ingredient { id: string; name: string; quantity: string; expiryStatus: ExpiryStatus; expiresOn?: string; expiresEstimated?: boolean; category: IngredientCat; }
-interface Recipe { id?: string; title: string; description: string; health_benefit?: string; time: string; calories: number; ingredients: any[]; steps: any[]; priceEstimate: number; wasteValue: number; date?: string; meal?: Meal; nutrition?: unknown; }
+interface Recipe { id?: string; title: string; description: string; health_benefit?: string; time: string; calories: number; ingredients: any[]; steps: any[]; priceEstimate: number; wasteValue: number; date?: string; meal?: Meal; nutrition?: unknown; to_buy?: unknown; }
 interface BatchMasterclass { intro: string; storage_tips: string[]; step_by_step: { phase: string; tasks: string[] }[]; }
 type Meal = 'breakfast' | 'lunch' | 'dinner';
-interface MealPlan extends Partial<Record<Meal | `${Meal}_alt`, Recipe>> { type: 'daily' | 'batch'; days?: ({ day: number } & Partial<Record<Meal, Recipe>>)[]; batch_masterclass?: BatchMasterclass; shopping_list?: string[]; askedDays?: number; }
+interface MealPlan extends Partial<Record<Meal | `${Meal}_alt`, Recipe>> { type: 'daily' | 'batch'; days?: ({ day: number } & Partial<Record<Meal, Recipe>>)[]; batch_masterclass?: BatchMasterclass; shopping_list?: string[]; askedDays?: number; extra?: Partial<Record<Meal, Recipe[]>>; request?: MenuRequest; bought?: string[]; } // extra: ideas pedidas después para una comida; bought: lo ya pasado a la lista
 interface UserProfile { name: string; style: string; allergies: string[]; people: number; ages: string; robot: string; dietContext?: string; }
 interface ShoppingItem { id: string; name: string; checked: boolean; }
 interface MenuRequest { craving: string; skip: string[]; other: string; } // skip: ids de la nevera que hoy no se usan
@@ -320,6 +320,8 @@ const calculateSubstitute = async (originalIngredient: string, newIngredient: st
   }
 };
 
+const optionsFor = (plan: MealPlan | null, meal: Meal): Recipe[] => [plan?.[meal], plan?.[`${meal}_alt`], ...(plan?.extra?.[meal] || [])].filter((r): r is Recipe => !!r?.title);
+
 const asAllergyList = (allergies: unknown): string[] => Array.isArray(allergies) ? allergies : typeof allergies === 'string' ? [allergies] : [];
 
 const describeConflicts = (plan: MealPlan, allergies: string[], diet: string, unwanted: string[] = []) => findConflicts(plan, allergies, diet, unwanted).map(c => { const foods = c.foods.join(', '); return foods === c.name.toLowerCase() ? foods : `${foods} (por: ${c.name})`; }).join('; ');
@@ -332,7 +334,8 @@ const generateRealPlan = async (
   batchConfig: BatchConfig,
   craving: string,
   gutFriendly: boolean,
-  unwanted: string[] = []
+  unwanted: string[] = [],
+  avoid: string[] = [] // platos ya propuestos que no convencen
 ): Promise<MealPlan | { unsafe: string; plan: MealPlan } | { chefError: string }> => {
   try {
     // Lo que choca con una alergia o con la dieta no llega al Chef, aunque esté en la nevera
@@ -376,8 +379,8 @@ const generateRealPlan = async (
       : '';
 
     if (planType === 'daily') {
-      taskPrompt = `TAREA: Menú 1 día. Genera Opción A y B SOLO para: ${mealNames}.\n${modeInstructions}${breakfastInstruction}`;
-      jsonSchema = `ESTRUCTURA JSON EXACTA: { "type": "daily", ${recipeKeys(true)}, "shopping_list": ["Ingrediente 1"] }`;
+      taskPrompt = `TAREA: Menú 1 día. Genera Opción A y B SOLO para: ${mealNames}. A y B tienen que ser platos claramente distintos: otra base y otra forma de cocinar.${avoid.length > 0 ? ` YA SE LE HA PROPUESTO Y NO LE CONVENCE: ${avoid.join('; ')}. No repitas esos platos ni variantes parecidas: cambia de ingrediente principal y de estilo.` : ''}\n${modeInstructions}${breakfastInstruction}`;
+      jsonSchema = `ESTRUCTURA JSON EXACTA: { "type": "daily", ${recipeKeys(true)}, "shopping_list": ["Ingrediente 1"] }. En cada receta añade "to_buy": lo que hay que comprar solo para ese plato, con cantidad ([] si no falta nada).`;
     } else {
       taskPrompt = `TAREA: BATCH COOKING de ${batchConfig.days} DÍAS. Se cocina todo en UNA sesión de unas 2 horas y cada día solo se termina y se sirve. ${profile.dietContext ? 'Cocina los platos de la dieta médica.' : 'Diseña platos que aguanten bien hechos.'} "days" debe tener EXACTAMENTE ${batchConfig.days} días. Cada día lleva SOLO: ${mealNames}.
 REGLAS DEL BATCH: a) Elige pocas bases (una o dos proteínas, un cereal o legumbre y verduras) y combínalas en platos distintos; no repitas el mismo plato más de dos veces. b) "step_by_step" es la sesión de cocina: ordena las fases para aprovechar horno y fuegos a la vez y pon la cantidad TOTAL de cada cosa y los minutos. Solo tareas con ingredientes que salgan en las recetas. c) En cada receta, "ingredients" es lo de ese día y "steps" es solo lo que queda por hacer ese día: descongelar, recalentar, montar o aliñar. d) CONSERVACIÓN: lo cocinado para los días 1 y 2 va a la nevera; lo del día 3 en adelante se congela el mismo día de cocinar, así que elige para esos días platos que congelen bien. Ensaladas, huevo pochado y tostadas se hacen al momento. Lo congelado se descongela en la nevera la noche anterior. e) "storage_tips": di qué plato va en cada tupper, para qué día y si va a nevera o a congelador. f) "shopping_list" suma las cantidades de todos los días.
@@ -1521,31 +1524,49 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
   );
 };
 
-interface PlannerProps { leftOut: Ingredient[]; mixes: { name: string; use?: boolean; onToggle: () => void }[]; gutFriendly: boolean; setGutFriendly: (on: boolean) => void; plan: MealPlan | null; onReset: () => void; loading: boolean; loadingStartTime: number; onGenerate: (request: MenuRequest) => void; fridge: Ingredient[]; planType: 'daily'|'batch'; setPlanType: (t: 'daily'|'batch') => void; mode: 'aprovechamiento'|'chef'; setMode: (m: 'aprovechamiento'|'chef') => void; profile: UserProfile; onViewRecipe: (r: Recipe) => void; batchConfig: BatchConfig; setBatchConfig: (c: BatchConfig) => void; onAddMissingToShoppingList: (i: string[]) => void; onAlert: (m:string)=>void; onOpenSettings: () => void; }
-const PlannerView = ({ fridge, leftOut, mixes, gutFriendly, setGutFriendly, plan, onReset, loading, loadingStartTime, onGenerate, planType, setPlanType, mode, setMode, profile, onViewRecipe, batchConfig, setBatchConfig, onAddMissingToShoppingList, onAlert, onOpenSettings }: PlannerProps) => {
+interface PlannerProps { leftOut: Ingredient[]; mixes: { name: string; use?: boolean; onToggle: () => void }[]; gutFriendly: boolean; setGutFriendly: (on: boolean) => void; plan: MealPlan | null; onReset: () => void; loading: boolean; loadingStartTime: number; onGenerate: (request: MenuRequest) => void; fridge: Ingredient[]; planType: 'daily'|'batch'; setPlanType: (t: 'daily'|'batch') => void; mode: 'aprovechamiento'|'chef'; setMode: (m: 'aprovechamiento'|'chef') => void; profile: UserProfile; onViewRecipe: (r: Recipe) => void; batchConfig: BatchConfig; setBatchConfig: (c: BatchConfig) => void; onAddMissingToShoppingList: (i: string[]) => void; onMoreIdeas: (meal: Meal, hint: string) => void; onOpenSettings: () => void; }
+const PlannerView = ({ fridge, leftOut, mixes, gutFriendly, setGutFriendly, plan, onReset, loading, loadingStartTime, onGenerate, planType, setPlanType, mode, setMode, profile, onViewRecipe, batchConfig, setBatchConfig, onAddMissingToShoppingList, onMoreIdeas, onOpenSettings }: PlannerProps) => {
   // Se recuerda lo elegido para no volver a empezar al salir de una receta
   const [saved] = useState(() => { try { return JSON.parse(localStorage.getItem('platoplan_plan_choice') || 'null') || {}; } catch { return {}; } });
-  const phases = MEALS.map(m => m.id).filter(id => plan?.[id]?.title);
+  const phases = MEALS.map(m => m.id).filter(id => optionsFor(plan, id).length > 0);
   const [swipePhase, setSwipePhase] = useState<Meal | 'done'>(saved.phase === 'done' || phases.includes(saved.phase) ? saved.phase : phases[0] || 'done');
-  const [rejected, setRejected] = useState<Partial<Record<Meal, boolean>>>(saved.rejected || { lunch: !!saved.lunchRejected, dinner: !!saved.dinnerRejected });
+  // Plato que se está viendo de cada comida. Si iguala al número de opciones, ya se han visto todas.
+  const [picked, setPicked] = useState<Partial<Record<Meal, number>>>(() => saved.picked || Object.fromEntries(MEALS.map(m => [m.id, saved.rejected?.[m.id] ? 1 : 0])));
+  const [revisiting, setRevisiting] = useState(!!saved.revisiting);
+  const [hint, setHint] = useState('');
   const [animationClass, setAnimationClass] = useState('');
   
   const [craving, setCraving] = useState('');
   const [skip, setSkip] = useState<string[]>([]);
   const [other, setOther] = useState('');
-  const planConflicts = useMemo(() => plan ? describeConflicts(plan, asAllergyList(profile.allergies), profile.style) : '', [plan, profile]);
+  const chosen = (meal: Meal): Recipe | undefined => { const options = optionsFor(plan, meal); return options[Math.min(picked[meal] || 0, options.length - 1)]; };
+  const seenAll = swipePhase !== 'done' && (picked[swipePhase] || 0) >= optionsFor(plan, swipePhase).length;
+  // Del menú del día solo cuentan los platos elegidos, no todas las opciones
+  const missing = useMemo(() => {
+    if (plan?.type !== 'daily') return plan?.shopping_list || [];
+    const recipes = phases.map(chosen).filter((recipe): recipe is Recipe => !!recipe);
+    // Si algún plato no trae su compra, se usa también la lista general para no dejarse nada
+    const general = recipes.every(recipe => Array.isArray(recipe.to_buy)) ? [] : plan.shopping_list || [];
+    return [...new Set([...recipes.flatMap(recipe => asArray(recipe.to_buy).map(getSafeString)), ...general])].filter(item => item && !plan.bought?.includes(item));
+  }, [plan, picked]);
+  const planConflicts = useMemo(() => {
+    if (!plan) return '';
+    const shown = plan.type === 'batch' ? plan : { type: plan.type, shopping_list: swipePhase === 'done' ? missing : [], ...Object.fromEntries((swipePhase === 'done' ? phases : [swipePhase]).map(meal => [meal, chosen(meal)])) } as MealPlan;
+    return describeConflicts(shown, asAllergyList(profile.allergies), profile.style);
+  }, [plan, profile, picked, swipePhase, missing]);
 
   useEffect(() => {
-    if (plan?.type === 'daily') localStorage.setItem('platoplan_plan_choice', JSON.stringify({ phase: swipePhase, rejected }));
-  }, [plan, swipePhase, rejected]);
+    if (plan?.type === 'daily') localStorage.setItem('platoplan_plan_choice', JSON.stringify({ phase: swipePhase, picked, revisiting }));
+  }, [plan, swipePhase, picked, revisiting]);
+
+  const pick = (meal: Meal, index: number) => setPicked(current => ({ ...current, [meal]: index }));
 
   const handleSwipe = (direction: 'left' | 'right') => {
     setAnimationClass(direction === 'left' ? 'animate-swipe-left' : 'animate-swipe-right');
     setTimeout(() => {
       if (swipePhase !== 'done') {
-        if (direction === 'right') setSwipePhase(phases[phases.indexOf(swipePhase) + 1] || 'done');
-        else if (!rejected[swipePhase] && plan?.[`${swipePhase}_alt`]?.title) setRejected({ ...rejected, [swipePhase]: true });
-        else onAlert(`¡Esa era la última opción de ${MEALS.find(m => m.id === swipePhase)!.name.toLowerCase()}! Dale a '¡Lo quiero!' o genera magia nueva.`);
+        if (direction === 'left') pick(swipePhase, (picked[swipePhase] || 0) + 1);
+        else { setSwipePhase((!revisiting && phases[phases.indexOf(swipePhase) + 1]) || 'done'); setRevisiting(false); setHint(''); }
       }
       setAnimationClass('');
     }, 750); 
@@ -1556,7 +1577,7 @@ const PlannerView = ({ fridge, leftOut, mixes, gutFriendly, setGutFriendly, plan
     return (
       <div className={`bg-white p-8 rounded-[2.5rem] border border-stone-100 shadow-[0_20px_50px_rgba(0,0,0,0.08)] relative overflow-hidden flex flex-col items-center text-center ${animationClass}`}>
         <div className="w-24 h-24 bg-stone-50 rounded-full flex items-center justify-center text-5xl mb-6 shadow-inner">{getEmojiForRecipe(r.title)}</div>
-        <span className="text-[11px] font-black text-stone-300 uppercase tracking-[0.2em] mb-2">{title} Propuesta</span>
+        <span className="text-[11px] font-black text-stone-300 uppercase tracking-[0.2em] mb-2">{title} Propuesta{swipePhase !== 'done' && ` · ${(picked[swipePhase] || 0) + 1} de ${optionsFor(plan, swipePhase).length}`}</span>
         <h3 className="text-3xl font-black text-stone-800 leading-tight mb-4">{r.title}</h3>
         
         <div className="flex gap-3 mb-4 justify-center w-full">
@@ -1576,11 +1597,33 @@ const PlannerView = ({ fridge, leftOut, mixes, gutFriendly, setGutFriendly, plan
           <button onClick={() => handleSwipe('left')} className="flex-1 py-5 bg-stone-100 text-stone-500 rounded-2xl font-black text-sm uppercase tracking-widest flex flex-col items-center gap-1 active:scale-90"><XOctagon size={24}/> Paso</button>
           <button onClick={() => handleSwipe('right')} className="flex-1 py-5 bg-rose-500 text-white rounded-2xl font-black text-sm uppercase tracking-widest flex flex-col items-center gap-1 active:scale-90 shadow-lg"><Heart size={24}/> ¡Lo quiero!</button>
         </div>
+        {swipePhase !== 'done' && (picked[swipePhase] || 0) > 0 && <button onClick={() => pick(swipePhase, picked[swipePhase]! - 1)} className="mt-4 p-3 text-sm font-black text-stone-600 underline flex items-center gap-1"><ChevronLeft size={16}/> Ver la anterior</button>}
       </div>
     );
   };
 
-  const chosen = (meal: Meal) => (rejected[meal] && plan?.[`${meal}_alt`]) || plan?.[meal];
+  const renderSeenAll = (meal: Meal) => {
+    const name = MEALS.find(m => m.id === meal)!.name.toLowerCase();
+    return (
+      <div className="bg-white p-6 rounded-[2.5rem] border border-stone-100 shadow-[0_20px_50px_rgba(0,0,0,0.08)] animate-in fade-in">
+        <h3 className="text-2xl font-black text-stone-800 leading-tight mb-2">¿Ninguna te convence? 🤔</h3>
+        <p className="text-sm text-stone-600 font-medium mb-5">Pide otras ideas solo para {meal === 'breakfast' ? 'el' : 'la'} {name}. Lo demás del menú no cambia.</p>
+        <input value={hint} onChange={e => setHint(e.target.value)} aria-label="Una pista para el Chef" placeholder="Una pista (opcional): más ligero..." className="w-full p-4 mb-3 bg-stone-50 border-2 border-stone-100 rounded-[1.5rem] outline-none font-bold text-stone-700 focus:border-teal-400"/>
+        <button onClick={() => onMoreIdeas(meal, hint)} className="w-full py-5 bg-stone-900 text-white rounded-[1.5rem] font-black active:scale-95 flex items-center justify-center gap-2"><ChefHat size={20}/> Dame otras 2 ideas ✨</button>
+        <p className="text-sm font-black text-stone-800 mt-8 mb-3">O vuelve a una de las que has visto:</p>
+        <div className="space-y-3">
+          {optionsFor(plan, meal).map((recipe, index) => (
+            <button key={recipe.id || index} onClick={() => pick(meal, index)} className="w-full bg-stone-50 p-4 rounded-[1.5rem] flex items-center gap-4 text-left active:scale-[0.98]">
+              <span className="text-2xl">{getEmojiForRecipe(recipe.title)}</span>
+              <span className="flex-1 font-black text-stone-800 text-sm leading-tight">{recipe.title}</span>
+              <ChevronRight size={18} className="text-stone-500 shrink-0"/>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
   const daysToRender = plan?.type === 'batch' ? plan.days : [{ day: 1, breakfast: chosen('breakfast'), lunch: chosen('lunch'), dinner: chosen('dinner') }];
 
   return (
@@ -1734,16 +1777,16 @@ const PlannerView = ({ fridge, leftOut, mixes, gutFriendly, setGutFriendly, plan
         <div className="space-y-6 animate-in slide-in-from-bottom-8">
           {planConflicts && (
             <div role="alert" className="px-5 py-4 bg-rose-50 rounded-[1.5rem] border-2 border-rose-300 text-rose-900">
-              <p className="font-black mb-1">🚫 Este menú no encaja con lo que evitas</p>
+              <p className="font-black mb-1">🚫 {swipePhase === 'done' ? 'Este menú' : 'Este plato'} no encaja con lo que evitas</p>
               <p className="text-sm font-medium leading-relaxed">Lleva: {planConflicts}. No lo cocines sin cambiar esos ingredientes.</p>
             </div>
           )}
-          {plan.shopping_list && plan.shopping_list.length > 0 && (
+          {(plan.type === 'batch' || swipePhase === 'done') && missing.length > 0 && (
             <div className="bg-gradient-to-br from-orange-50 to-orange-100 p-6 rounded-[2rem] border border-orange-200 shadow-sm flex flex-col items-center text-center mb-6 animate-fade-slide">
               <ShoppingBag className="text-orange-500 mb-3 animate-bounce" size={32}/>
-              <h3 className="font-black text-orange-900 text-lg mb-2">Faltan {plan.shopping_list.length} cositas</h3>
+              <h3 className="font-black text-orange-900 text-lg mb-2">{missing.length === 1 ? 'Falta 1 cosita' : `Faltan ${missing.length} cositas`}</h3>
               <p className="text-sm text-orange-700 font-medium mb-4">El Asistente virtual dice que necesitarás pasar por el súper para estas recetas.</p>
-              <button onClick={() => onAddMissingToShoppingList(plan.shopping_list || [])} className="w-full py-4 bg-orange-500 hover:bg-orange-600 text-white font-black rounded-[1.5rem] shadow-[0_8px_20px_rgba(249,115,22,0.3)] active:scale-95 flex items-center justify-center gap-2 transition-all">
+              <button onClick={() => onAddMissingToShoppingList(missing)} className="w-full py-4 bg-orange-500 hover:bg-orange-600 text-white font-black rounded-[1.5rem] shadow-[0_8px_20px_rgba(249,115,22,0.3)] active:scale-95 flex items-center justify-center gap-2 transition-all">
                 <Plus size={18}/> Añadir a la Compra 🛒
               </button>
             </div>
@@ -1751,7 +1794,7 @@ const PlannerView = ({ fridge, leftOut, mixes, gutFriendly, setGutFriendly, plan
 
           {plan.type === 'daily' && swipePhase !== 'done' && (
              <div className="mt-4">
-               {renderTinderCard(MEALS.find(m => m.id === swipePhase)!.card, chosen(swipePhase))}
+               {seenAll ? renderSeenAll(swipePhase) : renderTinderCard(MEALS.find(m => m.id === swipePhase)!.card, chosen(swipePhase))}
              </div>
           )}
 
@@ -1782,6 +1825,7 @@ const PlannerView = ({ fridge, leftOut, mixes, gutFriendly, setGutFriendly, plan
                           <div className="flex-1 pr-2">
                             <span className="text-[11px] font-black text-stone-500 uppercase tracking-widest block mb-0.5">{name}</span>
                             <h4 className="font-black text-stone-800 text-base leading-tight group-hover:text-teal-600 transition-colors pr-2 pb-1">{day[id].title}</h4>
+                            {plan.type === 'daily' && <button onClick={e => { e.stopPropagation(); setRevisiting(true); setSwipePhase(id); }} aria-label={`Cambiar ${name.toLowerCase()}`} className="py-2 pr-4 text-sm font-black text-teal-700 underline">Cambiar</button>}
                           </div>
                           <div className="bg-white p-2 rounded-full shadow-sm shrink-0 group-hover:bg-teal-50 transition-colors"><ChevronRight size={18} className="text-stone-500 group-hover:text-teal-600"/></div>
                         </div>
@@ -2407,14 +2451,23 @@ export default function App() {
     setPlan(data); localStorage.setItem('platoplan_current_plan', JSON.stringify(data));
   };
 
-  const generate = async (request: MenuRequest, consentJustGiven = false, choice = mixChoice) => {
-    if (!hasHealthConsent && !consentJustGiven) return setConsentRequest(() => () => generate(request, true));
+  const addIdeas = (meal: Meal, data: MealPlan) => {
+    const known = optionsFor(plan, meal).map(recipe => recipe.title.trim().toLowerCase());
+    const ideas = optionsFor(data, meal).filter(recipe => !known.includes(recipe.title.trim().toLowerCase())).map((recipe, i) => ({ ...recipe, id: `${Date.now()}-${meal}-${i}` }));
+    if (!plan || ideas.length === 0) return setAlertMessage('El Chef ha repetido los mismos platos. Dale una pista, como "algo con huevo", y prueba otra vez. 👨‍🍳');
+    const merged = { ...plan, extra: { ...plan.extra, [meal]: [...(plan.extra?.[meal] || []), ...ideas.map(recipe => ({ ...recipe, to_buy: Array.isArray(recipe.to_buy) ? recipe.to_buy : data.shopping_list || [] }))] } };
+    setPlan(merged); localStorage.setItem('platoplan_current_plan', JSON.stringify(merged));
+  };
+
+  // Con `only` se piden ideas nuevas para una sola comida y el resto del menú no cambia
+  const generate = async (request: MenuRequest, consentJustGiven = false, choice = mixChoice, only?: Meal) => {
+    if (!hasHealthConsent && !consentJustGiven) return setConsentRequest(() => () => generate(request, true, choice, only));
     const unanswered = mixes.filter(i => !request.skip.includes(i.id) && choice[i.id] === undefined);
     if (unanswered.length > 0) {
       const names = unanswered.map(i => i.name.trim()).join(', ');
       const answer = (use: boolean) => () => {
         const next = { ...choice, ...Object.fromEntries(unanswered.map(i => [i.id, use])) };
-        setMixChoice(next); generate(request, true, next);
+        setMixChoice(next); generate(request, true, next, only);
       };
       return setQuestion({
         title: `En tu nevera hay: ${names}`,
@@ -2428,16 +2481,19 @@ export default function App() {
     if (mode === 'aprovechamiento' && usable.length === 0) return setAlertMessage(ingredients.length === 0 ? "¡Tu nevera está vacía! Añade algo para hacer magia de aprovechamiento. 🧊" : "Todo lo de tu nevera ha pasado su fecha. Revísalo o cambia la fecha antes de cocinar. 🗓️");
     const unwanted = [...ingredients.filter(i => request.skip.includes(i.id)).map(i => i.name.trim()), ...request.other.split(/,|;|\n|\sy\s/).map(f => f.trim()).filter(Boolean)];
     setLoading(true); setLoadingStartTime(Date.now());
-    const data = await generateRealPlan(toUse, profile, mode, planType, batchConfig, request.craving, gutFriendly, unwanted);
+    const data = only
+      ? await generateRealPlan(toUse, profile, mode, 'daily', { ...batchConfig, meals: [only] }, request.craving, gutFriendly, unwanted, optionsFor(plan, only).map(recipe => recipe.title))
+      : await generateRealPlan(toUse, profile, mode, planType, batchConfig, request.craving, gutFriendly, unwanted);
+    const show = (result: MealPlan) => only ? addIdeas(only, result) : showPlan({ ...result, request });
     if ('unsafe' in data) {
       setQuestion({
-        title: 'Este menú no encaja contigo',
+        title: only ? 'Estas ideas no encajan contigo' : 'Este menú no encaja contigo',
         message: `El Chef ha usado: ${data.unsafe}. ¿Qué hago?`,
-        options: [{ label: 'Prueba con otro menú', onPick: () => generate(request, true, choice) }, { label: 'Enséñamelo, yo cambio el ingrediente', onPick: () => showPlan(data.plan) }]
+        options: [{ label: only ? 'Prueba con otras ideas' : 'Prueba con otro menú', onPick: () => generate(request, true, choice, only) }, { label: 'Enséñamelo, yo cambio el ingrediente', onPick: () => show(data.plan) }]
       });
     } else if ('chefError' in data) {
       setAlertMessage(data.chefError);
-    } else showPlan(data);
+    } else show(data);
     setLoading(false);
   };
 
@@ -2502,7 +2558,7 @@ export default function App() {
         } else updatedList.unshift({ id: crypto.randomUUID(), name: newItemStr, checked: false });
     });
     updateList(updatedList); setAlertMessage("¡Hecho! Añadido a tu carrito del súper. 🛒");
-    if (plan) { const newPlan = { ...plan, shopping_list: [] }; setPlan(newPlan); localStorage.setItem('platoplan_current_plan', JSON.stringify(newPlan)); }
+    if (plan) { const newPlan = { ...plan, shopping_list: [], bought: [...(plan.bought || []), ...missingItems] }; setPlan(newPlan); localStorage.setItem('platoplan_current_plan', JSON.stringify(newPlan)); }
   }, [shoppingList, updateList, plan]);
 
   const handleDeleteAccount = () => {
@@ -2578,7 +2634,7 @@ export default function App() {
         {view === 'pantry' && <PantryView ingredients={ingredients} setIngredients={updatePantry} onAlert={setAlertMessage} />}
         {view === 'shopping' && <ShoppingView sharing={canShare && <SharedList household={household} onChange={changeHousehold} />} list={shoppingList} allergies={profile.allergies} diet={profile.style} setList={updateList} onAlert={setAlertMessage} />}
         {view === 'history' && <HistoryView history={history} onDeleteAll={handleClearHistory} onDeleteRecipe={handleDeleteRecipe} onViewRecipe={(r: Recipe) => openRecipe(r, 'history')} />}
-        {view === 'planner' && <PlannerView key={plan ? (plan.breakfast || plan.lunch || plan.dinner)?.id || 'tandas' : 'sin-menu'} fridge={ingredients.filter(i => !isExpired(i) && !leftOut.includes(i))} leftOut={leftOut} mixes={mixes.map(i => ({ name: i.name.trim(), use: mixChoice[i.id], onToggle: () => setMixChoice({ ...mixChoice, [i.id]: !mixChoice[i.id] }) }))} gutFriendly={gutFriendly} setGutFriendly={setGutFriendly} plan={plan} onReset={() => { localStorage.removeItem('platoplan_plan_choice'); setPlan(null); localStorage.removeItem('platoplan_current_plan'); }} loading={loading} loadingStartTime={loadingStartTime} onGenerate={generate} planType={planType} setPlanType={setPlanType} batchConfig={batchConfig} setBatchConfig={setBatchConfig} mode={mode} setMode={setMode} profile={profile} onViewRecipe={(r: Recipe) => openRecipe(r, 'planner')} onAddMissingToShoppingList={handleAddMissingToShoppingList} onAlert={setAlertMessage} onOpenSettings={() => setShowGlobalSettings(true)} />}
+        {view === 'planner' && <PlannerView key={plan ? (plan.breakfast || plan.lunch || plan.dinner)?.id || 'tandas' : 'sin-menu'} fridge={ingredients.filter(i => !isExpired(i) && !leftOut.includes(i))} leftOut={leftOut} mixes={mixes.map(i => ({ name: i.name.trim(), use: mixChoice[i.id], onToggle: () => setMixChoice({ ...mixChoice, [i.id]: !mixChoice[i.id] }) }))} gutFriendly={gutFriendly} setGutFriendly={setGutFriendly} plan={plan} onReset={() => { localStorage.removeItem('platoplan_plan_choice'); setPlan(null); localStorage.removeItem('platoplan_current_plan'); }} loading={loading} loadingStartTime={loadingStartTime} onGenerate={generate} planType={planType} setPlanType={setPlanType} batchConfig={batchConfig} setBatchConfig={setBatchConfig} mode={mode} setMode={setMode} profile={profile} onViewRecipe={(r: Recipe) => openRecipe(r, 'planner')} onAddMissingToShoppingList={handleAddMissingToShoppingList} onMoreIdeas={(meal, hint) => generate({ ...(plan?.request || { skip: [], other: '' }), craving: hint }, false, mixChoice, meal)} onOpenSettings={() => setShowGlobalSettings(true)} />}
         
         {view === 'recipe-detail' && (
           <RecipeDetail 
