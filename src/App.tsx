@@ -13,7 +13,7 @@ import {
 import { APP_NAME, SUPPORT_EMAIL } from './brand';
 import { NUTRITION_FORMAT, NUTRITION_RULE, WEEKLY_PLANTS, fermentedIn, logPlants, plantsIn, plantsThisWeek, prebioticsIn, readNutrition } from './nutrition';
 import { estimateExpiry, expiryLabel, isExpired, withCurrentStatus, type ExpiryStatus } from './expiry';
-import { ALLERGENS, findForbidden, isForbiddenFood, labelledAllergies, needsLabelCheck } from './allergens';
+import { ALLERGENS, findConflicts, findForbidden, isForbiddenFood, labelledAllergies, needsLabelCheck } from './allergens';
 
 // --- 1. CONFIGURACIÓN DE SERVIDORES Y PRODUCCIÓN ---
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || '';
@@ -291,6 +291,8 @@ const calculateSubstitute = async (originalIngredient: string, newIngredient: st
   }
 };
 
+const asAllergyList = (allergies: unknown): string[] => Array.isArray(allergies) ? allergies : typeof allergies === 'string' ? [allergies] : [];
+
 const generateRealPlan = async (
   ingredients: Ingredient[],
   profile: UserProfile,
@@ -299,16 +301,15 @@ const generateRealPlan = async (
   batchConfig: BatchConfig,
   craving: string,
   gutFriendly: boolean
-): Promise<MealPlan | 'unsafe' | { chefError: string }> => {
+): Promise<MealPlan | { unsafe: string } | { chefError: string }> => {
   try {
-    ingredients = ingredients.filter(i => !isExpired(i));
+    // Lo que choca con una alergia o con la dieta no llega al Chef, aunque esté en la nevera
+    ingredients = ingredients.filter(i => !isExpired(i) && isForbiddenFood(i.name, asAllergyList(profile.allergies), profile.style).length === 0);
     const urgentIngs = ingredients.filter(i => i.expiryStatus === 'urgent').map(i => i.name).join(", ");
     const availableIngs = ingredients.map(i => i.name).join(", ");
     const context = mode === 'aprovechamiento' ? `CRÍTICO (caduca ya): ${urgentIngs}. OTROS: ${availableIngs}.` : `USAR: ${availableIngs}.`;
     
-    let safeAllergies: string[] = [];
-    if (Array.isArray(profile.allergies)) safeAllergies = profile.allergies;
-    else if (typeof profile.allergies === 'string') safeAllergies = [profile.allergies];
+    const safeAllergies = asAllergyList(profile.allergies);
     const allergiesText = safeAllergies.length > 0 ? safeAllergies.join(", ") : "Ninguna";
 
     const cravingInstruction = craving.trim() 
@@ -348,21 +349,25 @@ const generateRealPlan = async (
       jsonSchema = `ESTRUCTURA JSON EXACTA: { "type": "batch", "batch_masterclass": { "intro": "Resumen", "storage_tips": ["..."], "step_by_step": [{"phase": "Fase", "tasks": ["..."]}] }, "days": [ { "day": 1, ${recipeKeys(false)} } ], "shopping_list": ["Ingrediente 1"] }`;
     }
 
+    // 'Frutos secos' en genérico puede incluir cacahuete: con esa alergia hay que nombrar cada uno
+    const nutsForbidden = isForbiddenFood('Frutos secos', safeAllergies, profile.style).length > 0;
+    const nutsInstruction = nutsForbidden ? " No uses 'frutos secos' en genérico ni mezclas de frutos secos." : '';
     const gutInstruction = gutFriendly
-      ? `\nMICROBIOTA: busca variedad de vegetales, legumbres, integrales, frutos secos o semillas y fibra. Si encaja, añade un fermentado (yogur, kéfir, chucrut, kimchi, miso) al final y sin cocinarlo. Respeta por encima de todo las alergias, la dieta y ${mode === 'aprovechamiento' ? 'los ingredientes disponibles' : 'la dieta médica'}.`
+      ? `\nMICROBIOTA: busca variedad de vegetales, legumbres, integrales, ${nutsForbidden ? 'semillas' : 'frutos secos o semillas'} y fibra. Si encaja, añade un fermentado (yogur, kéfir, chucrut, kimchi, miso) al final y sin cocinarlo. Respeta por encima de todo las alergias, la dieta y ${mode === 'aprovechamiento' ? 'los ingredientes disponibles' : 'la dieta médica'}.`
       : '';
-    const basePrompt = `Chef Experto. PERFIL: ${profile.style}. PAX: ${profile.people}. ALERGIAS Y ALIMENTOS PROHIBIDOS (no los uses nunca, ni sus derivados ni trazas): ${allergiesText}. INGREDIENTES: ${context}. ${taskPrompt} ${commonRules} ${cravingInstruction} ${dietInstruction} \nRecipe format: {"title":"","description":"","health_benefit":"","time":"","calories":0,"ingredients":[""],"steps":[""],"priceEstimate":0,"wasteValue":0,${NUTRITION_FORMAT}}\n${NUTRITION_RULE}${gutInstruction}`;
+    const basePrompt = `Chef Experto. PERFIL: ${profile.style}. PAX: ${profile.people}. ALERGIAS Y ALIMENTOS PROHIBIDOS (no los uses nunca, ni sus derivados ni trazas): ${allergiesText}.${nutsInstruction} INGREDIENTES: ${context}. ${taskPrompt} ${commonRules} ${cravingInstruction} ${dietInstruction} \nRecipe format: {"title":"","description":"","health_benefit":"","time":"","calories":0,"ingredients":[""],"steps":[""],"priceEstimate":0,"wasteValue":0,${NUTRITION_FORMAT}}\n${NUTRITION_RULE}${gutInstruction}`;
     const fullPrompt = basePrompt + "\n" + jsonSchema;
 
     // Si el Chef se salta una alergia o la dieta, se le corrige una vez; si insiste, no se enseña el menú
     let parsed: MealPlan = parseChefJson(await askChef(fullPrompt, { json: true }));
-    let forbidden = findForbidden(parsed, safeAllergies, profile.style);
+    const describe = (plan: MealPlan) => findConflicts(plan, safeAllergies, profile.style).map(c => `${c.foods.join(', ')} (por: ${c.name})`).join('; ');
+    let forbidden = describe(parsed);
     if (forbidden.length > 0) {
-      parsed = parseChefJson(await askChef(`${fullPrompt}\n\nCORRECCIÓN OBLIGATORIA: tu propuesta anterior no respetaba: ${forbidden.join(', ')}. Repite el menú sin ningún ingrediente relacionado.`, { json: true }));
-      forbidden = findForbidden(parsed, safeAllergies, profile.style);
+      parsed = parseChefJson(await askChef(`${fullPrompt}\n\nCORRECCIÓN OBLIGATORIA: tu propuesta anterior incluía algo prohibido: ${forbidden}. Repite el menú sin usarlo ni nombrarlo en ingredientes, pasos, títulos ni lista de la compra.`, { json: true }));
+      forbidden = describe(parsed);
       if (forbidden.length > 0) {
         if (POSTHOG_KEY) posthog.capture('plan_rejected_unsafe');
-        return 'unsafe';
+        return { unsafe: forbidden };
       }
     }
     // Fuera lo que no se ha pedido, y cada receta sabe a qué comida pertenece
@@ -1460,8 +1465,8 @@ const TribeSettings = ({ profile, setProfile, onClose, onLogout, onAlert, onOpen
   );
 };
 
-interface PlannerProps { gutFriendly: boolean; setGutFriendly: (on: boolean) => void; plan: MealPlan | null; onReset: () => void; loading: boolean; loadingStartTime: number; onGenerate: (craving: string) => void; planType: 'daily'|'batch'; setPlanType: (t: 'daily'|'batch') => void; mode: 'aprovechamiento'|'chef'; setMode: (m: 'aprovechamiento'|'chef') => void; profile: UserProfile; onViewRecipe: (r: Recipe) => void; batchConfig: BatchConfig; setBatchConfig: (c: BatchConfig) => void; onAddMissingToShoppingList: (i: string[]) => void; onAlert: (m:string)=>void; onOpenSettings: () => void; }
-const PlannerView = ({ gutFriendly, setGutFriendly, plan, onReset, loading, loadingStartTime, onGenerate, planType, setPlanType, mode, setMode, profile, onViewRecipe, batchConfig, setBatchConfig, onAddMissingToShoppingList, onAlert, onOpenSettings }: PlannerProps) => {
+interface PlannerProps { leftOut: Ingredient[]; gutFriendly: boolean; setGutFriendly: (on: boolean) => void; plan: MealPlan | null; onReset: () => void; loading: boolean; loadingStartTime: number; onGenerate: (craving: string) => void; planType: 'daily'|'batch'; setPlanType: (t: 'daily'|'batch') => void; mode: 'aprovechamiento'|'chef'; setMode: (m: 'aprovechamiento'|'chef') => void; profile: UserProfile; onViewRecipe: (r: Recipe) => void; batchConfig: BatchConfig; setBatchConfig: (c: BatchConfig) => void; onAddMissingToShoppingList: (i: string[]) => void; onAlert: (m:string)=>void; onOpenSettings: () => void; }
+const PlannerView = ({ leftOut, gutFriendly, setGutFriendly, plan, onReset, loading, loadingStartTime, onGenerate, planType, setPlanType, mode, setMode, profile, onViewRecipe, batchConfig, setBatchConfig, onAddMissingToShoppingList, onAlert, onOpenSettings }: PlannerProps) => {
   // Se recuerda lo elegido para no volver a empezar al salir de una receta
   const [saved] = useState(() => { try { return JSON.parse(localStorage.getItem('platoplan_plan_choice') || 'null') || {}; } catch { return {}; } });
   const phases = MEALS.map(m => m.id).filter(id => plan?.[id]?.title);
@@ -1626,6 +1631,12 @@ const PlannerView = ({ gutFriendly, setGutFriendly, plan, onReset, loading, load
               <span className="text-sm text-stone-500 font-medium">Más fibra variada y fermentados cuando encajen</span>
             </span>
           </label>
+
+          {leftOut.length > 0 && (
+            <p className="bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium p-4 mb-8 rounded-[1.5rem]">
+              🚫 De tu nevera no usaré: <b>{leftOut.map(i => i.name.trim()).join(', ')}</b>. No encaja con: {[...new Set(leftOut.flatMap(i => isForbiddenFood(i.name, asAllergyList(profile.allergies), profile.style)))].join(', ')}.
+            </p>
+          )}
 
           <button onClick={() => onGenerate(craving)} className="w-full bg-stone-900 text-white py-6 rounded-[2rem] font-black text-xl shadow-[0_15px_40px_rgba(0,0,0,0.25)] active:scale-95 flex items-center justify-center gap-3 overflow-hidden group hover:bg-black hover:shadow-[0_20px_50px_rgba(0,0,0,0.3)] transition-all">
             <ChefHat size={24} className="group-hover:animate-wiggle"/> <span className="relative z-10">¡Que surja la Magia! ✨</span>
@@ -2285,13 +2296,17 @@ export default function App() {
     });
   }, [user]);
 
+  const leftOut = useMemo(() => ingredients.filter(i => !isExpired(i) && isForbiddenFood(i.name, asAllergyList(profile.allergies), profile.style).length > 0), [ingredients, profile]);
+
   const generate = useCallback(async (cravingText: string = '', consentJustGiven = false) => {
     if (!hasHealthConsent && !consentJustGiven) return setConsentRequest(() => () => generate(cravingText, true));
-    if (mode === 'aprovechamiento' && !ingredients.some(i => !isExpired(i))) return setAlertMessage(ingredients.length === 0 ? "¡Tu nevera está vacía! Añade algo para hacer magia de aprovechamiento. 🧊" : "Todo lo de tu nevera ha pasado su fecha. Revísalo o cambia la fecha antes de cocinar. 🗓️");
+    const usable = ingredients.filter(i => !isExpired(i));
+    if (mode === 'aprovechamiento' && usable.length > 0 && leftOut.length === usable.length) return setAlertMessage("Nada de lo que hay en tu nevera encaja con tus alergias o tu dieta. Añade otros alimentos o usa el Modo Chef. 🛡️");
+    if (mode === 'aprovechamiento' && usable.length === 0) return setAlertMessage(ingredients.length === 0 ? "¡Tu nevera está vacía! Añade algo para hacer magia de aprovechamiento. 🧊" : "Todo lo de tu nevera ha pasado su fecha. Revísalo o cambia la fecha antes de cocinar. 🗓️");
     setLoading(true); setLoadingStartTime(Date.now()); 
     const data = await generateRealPlan(ingredients, profile, mode, planType, batchConfig, cravingText, gutFriendly);
-    if (data === 'unsafe') {
-      setAlertMessage("El Chef no ha conseguido un menú que respete tus alergias y tu dieta, así que no te lo enseño. Prueba otra vez o cambia los ingredientes. 🛡️");
+    if ('unsafe' in data) {
+      setAlertMessage(`El Chef no ha conseguido un menú que respete tus alergias y tu dieta, así que no te lo enseño. Ha propuesto: ${data.unsafe}. Prueba otra vez. 🛡️`);
     } else if ('chefError' in data) {
       setAlertMessage(data.chefError);
     } else {
@@ -2301,7 +2316,7 @@ export default function App() {
       setPlan(data); localStorage.setItem('platoplan_current_plan', JSON.stringify(data));
     }
     setLoading(false);
-  }, [ingredients, profile, mode, planType, batchConfig, hasHealthConsent, gutFriendly]);
+  }, [ingredients, profile, mode, planType, batchConfig, hasHealthConsent, gutFriendly, leftOut]);
 
   const handleCookDone = useCallback(async (consumed: string[]) => {
     if (selectedRecipe) {
@@ -2439,7 +2454,7 @@ export default function App() {
         {view === 'pantry' && <PantryView ingredients={ingredients} setIngredients={updatePantry} onAlert={setAlertMessage} />}
         {view === 'shopping' && <ShoppingView sharing={canShare && <SharedList household={household} onChange={changeHousehold} />} list={shoppingList} allergies={profile.allergies} diet={profile.style} setList={updateList} onAlert={setAlertMessage} />}
         {view === 'history' && <HistoryView history={history} onDeleteAll={handleClearHistory} onDeleteRecipe={handleDeleteRecipe} onViewRecipe={(r: Recipe) => openRecipe(r, 'history')} />}
-        {view === 'planner' && <PlannerView key={plan ? (plan.breakfast || plan.lunch || plan.dinner)?.id || 'tandas' : 'sin-menu'} gutFriendly={gutFriendly} setGutFriendly={setGutFriendly} plan={plan} onReset={() => { localStorage.removeItem('platoplan_plan_choice'); setPlan(null); localStorage.removeItem('platoplan_current_plan'); }} loading={loading} loadingStartTime={loadingStartTime} onGenerate={generate} planType={planType} setPlanType={setPlanType} batchConfig={batchConfig} setBatchConfig={setBatchConfig} mode={mode} setMode={setMode} profile={profile} onViewRecipe={(r: Recipe) => openRecipe(r, 'planner')} onAddMissingToShoppingList={handleAddMissingToShoppingList} onAlert={setAlertMessage} onOpenSettings={() => setShowGlobalSettings(true)} />}
+        {view === 'planner' && <PlannerView key={plan ? (plan.breakfast || plan.lunch || plan.dinner)?.id || 'tandas' : 'sin-menu'} leftOut={leftOut} gutFriendly={gutFriendly} setGutFriendly={setGutFriendly} plan={plan} onReset={() => { localStorage.removeItem('platoplan_plan_choice'); setPlan(null); localStorage.removeItem('platoplan_current_plan'); }} loading={loading} loadingStartTime={loadingStartTime} onGenerate={generate} planType={planType} setPlanType={setPlanType} batchConfig={batchConfig} setBatchConfig={setBatchConfig} mode={mode} setMode={setMode} profile={profile} onViewRecipe={(r: Recipe) => openRecipe(r, 'planner')} onAddMissingToShoppingList={handleAddMissingToShoppingList} onAlert={setAlertMessage} onOpenSettings={() => setShowGlobalSettings(true)} />}
         
         {view === 'recipe-detail' && (
           <RecipeDetail 
