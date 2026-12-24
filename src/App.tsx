@@ -637,9 +637,7 @@ const AuthView = ({ onAlert }: AuthViewProps) => {
       <CustomStyles />
       <div className="max-w-md mx-auto w-full">
         <div className="text-center mb-10">
-          <div className="w-32 h-32 bg-gradient-to-br from-teal-100 to-teal-50 rounded-[2.5rem] flex items-center justify-center mx-auto mb-6 shadow-[0_10px_30px_rgba(20,184,166,0.15)] animate-float rotate-3">
-            <ChefHat className="text-teal-600 animate-wiggle transform -rotate-3" size={56}/>
-          </div>
+          <img src="/favicon.svg" alt="" width={128} height={128} className="w-32 h-32 mx-auto mb-6 rounded-[1.75rem] shadow-[0_10px_30px_rgba(0,0,0,0.12)]"/>
           <h1 className="text-4xl font-black text-stone-800 mb-2 tracking-tight">{APP_NAME}</h1>
           <p className="text-stone-500 font-medium text-lg">Tu Asistente de Cocina Personal. 🧑‍🍳</p>
         </div>
