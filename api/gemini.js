@@ -24,7 +24,13 @@ const askModel = async (model, key, prompt, file, json) => {
       ...(json ? { generationConfig: { responseMimeType: 'application/json' } } : {}),
     }),
   });
-  if (!response.ok) throw new Error(`${model}: HTTP ${response.status}`);
+  if (!response.ok) {
+    const details = await response.text();
+    const error = new Error(`${model}: HTTP ${response.status} ${details.slice(0, 300)}`);
+    if (response.status === 429) error.code = 'limite';
+    else if ([401, 403].includes(response.status) || details.includes('API_KEY_INVALID') || /api key expired/i.test(details)) error.code = 'clave_rechazada';
+    throw error;
+  }
   const data = await response.json();
   const text = (data.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
   if (!text) throw new Error(`${model}: respuesta vacía`);
@@ -36,10 +42,10 @@ export default async function handler(req, res) {
 
   // VITE_GEMINI_API_KEY es el nombre antiguo; conviene usar GEMINI_API_KEY.
   const key = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
-  if (!key) return res.status(500).json({ error: 'Falta la clave de Gemini en el servidor' });
+  if (!key) return res.status(500).json({ error: 'Falta la clave de Gemini en el servidor', code: 'falta_clave' });
 
   try {
-    if (!(await isLoggedIn(req.headers.authorization))) return res.status(401).json({ error: 'Inicia sesión' });
+    if (!(await isLoggedIn(req.headers.authorization))) return res.status(401).json({ error: 'Inicia sesión', code: 'sesion' });
   } catch (error) {
     console.error('No se pudo comprobar la sesión:', error.message);
     return res.status(503).json({ error: 'No se pudo comprobar la sesión' });
@@ -53,12 +59,14 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Archivo no válido' });
   }
 
+  let code = 'no_disponible';
   for (const model of MODELS) {
     try {
       return res.status(200).json({ text: await askModel(model, key, prompt, file, Boolean(json)) });
     } catch (error) {
       console.error('Gemini:', error.message);
+      if (error.code) code = error.code;
     }
   }
-  return res.status(502).json({ error: 'El Chef no está disponible ahora mismo' });
+  return res.status(502).json({ error: 'El Chef no está disponible ahora mismo', code });
 }

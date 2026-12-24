@@ -175,15 +175,28 @@ const LOADING_MESSAGES = [
 const EATING_OUT_PRICE = 15; // Euros por persona con los que se compara el ahorro
 const MAX_FILE_BYTES = 3 * 1024 * 1024; // El servidor admite 4,5 MB y en base64 el archivo crece un tercio
 
+const CHEF_ERRORS: Record<string, string> = {
+  sesion: "Tu sesión ha caducado. Sal de tu cuenta y vuelve a entrar. 🔑",
+  limite: "El Chef ha llegado a su límite de peticiones. Espera un rato y prueba otra vez. ⏳",
+  falta_clave: "El Chef todavía no está conectado: falta la clave de Gemini en el servidor. 🔌",
+  clave_rechazada: "El Chef no puede entrar en la cocina: Google rechaza la clave de Gemini. 🔌",
+};
+const CHEF_ERROR_DEFAULT = "Vaya, el Chef ha tenido un despiste. Inténtalo de nuevo. 👨‍🍳";
+
+class ChefError extends Error {
+  code: string;
+  constructor(code: string, status?: number) { super(`Error del Chef (${status || ''} ${code})`); this.code = code; }
+}
+
 const askChef = async (prompt: string, options: { file?: { data: string; mimeType: string }; json?: boolean } = {}): Promise<string> => {
   const { data: { session } } = await supabase.auth.getSession();
-  if (!session) throw new Error("Sesión caducada");
+  if (!session) throw new ChefError('sesion');
   const response = await fetch('/api/gemini', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
     body: JSON.stringify({ prompt, ...options })
   });
-  if (!response.ok) throw new Error(`Error del Chef (${response.status})`);
+  if (!response.ok) throw new ChefError((await response.json().catch(() => null))?.code || 'no_disponible', response.status);
   return (await response.json()).text;
 };
 
@@ -256,7 +269,7 @@ const generateRealPlan = async (
   planType: 'daily' | 'batch',
   batchConfig: BatchConfig,
   craving: string
-): Promise<MealPlan | 'unsafe' | null> => {
+): Promise<MealPlan | 'unsafe' | { chefError: string }> => {
   try {
     const urgentIngs = ingredients.filter(i => i.expiryStatus === 'urgent').map(i => i.name).join(", ");
     const availableIngs = ingredients.map(i => i.name).join(", ");
@@ -314,7 +327,7 @@ const generateRealPlan = async (
   } catch (error: any) {
     console.error("Error silencioso del motor:", error);
     if (POSTHOG_KEY) posthog.capture('plan_generation_error', { error: error.message });
-    return null;
+    return { chefError: (error instanceof ChefError && CHEF_ERRORS[error.code]) || CHEF_ERROR_DEFAULT };
   }
 };
 
@@ -1933,13 +1946,15 @@ export default function App() {
     const data = await generateRealPlan(ingredients, profile, mode, planType, batchConfig, cravingText);
     if (data === 'unsafe') {
       setAlertMessage("El Chef no ha conseguido un menú que respete tus alergias y tu dieta, así que no te lo enseño. Prueba otra vez o cambia los ingredientes. 🛡️");
-    } else if (data) {
+    } else if ('chefError' in data) {
+      setAlertMessage(data.chefError);
+    } else {
       if (data.lunch) data.lunch.id = Date.now().toString() + "-L";
       if (data.dinner) data.dinner.id = Date.now().toString() + "-D";
       if (data.lunch_alt) data.lunch_alt.id = Date.now().toString() + "-LA";
       if (data.dinner_alt) data.dinner_alt.id = Date.now().toString() + "-DA";
       setPlan(data); localStorage.setItem('platoplan_current_plan', JSON.stringify(data));
-    } else { setAlertMessage("Vaya, el Chef ha tenido un despiste. Inténtalo de nuevo. 👨‍🍳"); }
+    }
     setLoading(false);
   }, [ingredients, profile, mode, planType, batchConfig, hasHealthConsent]);
 
